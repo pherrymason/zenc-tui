@@ -1,8 +1,10 @@
 // A box over the current screen, of two kinds:
 //
-//   - to read: any key closes it (the report of an action already done);
+//   - to read: any key closes it (the report of an action already done); a
+//     long text scrolls with the arrows before that;
 //   - with buttons: one must be chosen. Only Enter answers; no other key
-//     closes it, because it is for what cannot be undone.
+//     closes it, because it is for what cannot be undone. A button may be
+//     disabled, and a dialog marked as dismissible closes with Escape.
 //
 // Whether a dialog is open is the caller's state; the dialog only draws and
 // interprets keys. Draw it last in `view`, so it goes over everything else.
@@ -14,38 +16,104 @@ def TUI_DIALOG_PADDING = 2;
 
 enum TuiDialogResult {
     Pending,       // the key did not answer the dialog
-    Closed,        // a reading dialog was closed
+    Closed,        // a reading dialog was closed, or a dismissible one
     Chosen(int),   // the index of the chosen button
+}
+
+@derive(Copy)
+struct TuiDialogOptions {
+    width: int;        // cells; 0 fits the screen up to the usual cap
+    height: int;       // cells; 0 fits the text, up to the screen
+    dismissible: bool; // Escape closes it
+}
+
+impl TuiDialogOptions {
+    fn default() -> TuiDialogOptions {
+        return TuiDialogOptions { width: 0, height: 0, dismissible: false };
+    }
 }
 
 struct TuiDialogState {
     chosen: int;
+    scroll: TuiScrollState;
 }
 
 impl TuiDialogState {
-    fn new() -> TuiDialogState { return TuiDialogState { chosen: 0 }; }
+    fn new() -> TuiDialogState {
+        return TuiDialogState { chosen: 0, scroll: TuiScrollState::new() };
+    }
+
+    // Starts over: no button chosen and the text at the top.
+    fn reset(self) {
+        self.chosen = 0;
+        self.scroll.scroll_to_start();
+    }
 
     fn handle(self, key: TuiKey, button_count: int) -> TuiDialogResult {
-        if button_count <= 0 {
-            if key == TuiKey::None { return TuiDialogResult::Pending; }
+        return self.handle_options(key, button_count, NULL, TuiDialogOptions::default());
+    }
+
+    // `enabled` may be NULL (every button enabled). A scroll key scrolls the
+    // text while it does not fit; otherwise a reading dialog closes with it.
+    fn handle_options(self, key: TuiKey, button_count: int, enabled: bool*,
+                      options: TuiDialogOptions) -> TuiDialogResult {
+        if (button_count <= 0) {
+            if (self.scroll.overflows() && self.scroll.handle(key)) { return TuiDialogResult::Pending; }
+            if (key == TuiKey::None) { return TuiDialogResult::Pending; }
             return TuiDialogResult::Closed;
         }
+
+        self.clamp_chosen(button_count, enabled);
         match key {
             TuiKey::Left || TuiKey::BackTab => {
-                if self.chosen > 0 { self.chosen -= 1; }
+                self.move_chosen(button_count, enabled, -1);
                 return TuiDialogResult::Pending;
             },
             TuiKey::Right || TuiKey::Tab => {
-                if self.chosen < button_count - 1 { self.chosen += 1; }
+                self.move_chosen(button_count, enabled, 1);
                 return TuiDialogResult::Pending;
             },
-            TuiKey::Enter => {
-                let chosen = self.chosen;
-                self.chosen = 0;
-                return TuiDialogResult::Chosen(chosen);
+            TuiKey::Up || TuiKey::PageUp || TuiKey::Home => {
+                if (self.scroll.overflows()) { self.scroll.handle(key); }
             },
-            _ => { return TuiDialogResult::Pending; },
+            TuiKey::Down || TuiKey::PageDown || TuiKey::End => {
+                if (self.scroll.overflows()) { self.scroll.handle(key); }
+            },
+            TuiKey::Escape => {
+                if (options.dismissible) {
+                    self.chosen = 0;
+                    return TuiDialogResult::Closed;
+                }
+            },
+            TuiKey::Enter => {
+                if (TuiDialog::button_enabled(enabled, self.chosen)) {
+                    let chosen = self.chosen;
+                    self.chosen = 0;
+                    return TuiDialogResult::Chosen(chosen);
+                }
+            },
+            _ => {},
         }
+        return TuiDialogResult::Pending;
+    }
+
+    // Puts the choice on an enabled button after the buttons changed.
+    fn clamp_chosen(self, count: int, enabled: bool*) {
+        if (count <= 0) {
+            self.chosen = 0;
+            return;
+        }
+        if (self.chosen < 0) { self.chosen = 0; }
+        if (self.chosen >= count) { self.chosen = count - 1; }
+        if (TuiDialog::button_enabled(enabled, self.chosen)) { return; }
+        let found = TuiDialog::find_enabled(enabled, count, self.chosen, 1);
+        if (found < 0) { found = TuiDialog::find_enabled(enabled, count, self.chosen, -1); }
+        self.chosen = found >= 0 ? found : 0;
+    }
+
+    fn move_chosen(self, count: int, enabled: bool*, step: int) {
+        let found = TuiDialog::find_enabled(enabled, count, self.chosen + step, step);
+        if (found >= 0) { self.chosen = found; }
     }
 }
 
@@ -56,40 +124,89 @@ impl TuiDialog {
     // `button_count` 0 for a reading dialog.
     fn draw(frame: TuiFrame*, title: char*, text: char*, buttons: char**, button_count: int,
             state: TuiDialogState*) {
-        let screen_area = frame.area();
-        let width = screen_area.width - 2 * TUI_DIALOG_SIDE_MARGIN;
-        if width > 72 { width = 72; }
-        if width < 20 { width = screen_area.width; }
-        let text_width = width - 2 - 2 * TUI_DIALOG_PADDING;
-        let lines = TuiText::wrap(text, text_width);
-        let button_rows = if button_count > 0 { 2 } else { 0 };
-        let height = (int)lines.length() + 4 + button_rows;
-        let box_area = screen_area.center(width, height);
+        TuiDialog::draw_options(frame, title, text, buttons, button_count, state, NULL,
+                                TuiDialogOptions::default());
+    }
 
+    // `enabled` may be NULL (every button enabled). `options` sets the size
+    // and whether Escape closes the dialog.
+    fn draw_options(frame: TuiFrame*, title: char*, text: char*, buttons: char**, button_count: int,
+                    state: TuiDialogState*, enabled: bool*, options: TuiDialogOptions) {
+        let screen_area = frame.area();
+        let auto_width = screen_area.width - 2 * TUI_DIALOG_SIDE_MARGIN;
+        if (auto_width > 72) { auto_width = 72; }
+        if (auto_width < 20) { auto_width = screen_area.width; }
+        let width = options.width > 0 ? options.width : auto_width;
+        if (width > screen_area.width) { width = screen_area.width; }
+
+        let text_width = width - 2 - 2 * TUI_DIALOG_PADDING;
+        if (text_width < 1) { return; }
+        let lines = TuiText::wrap(text, text_width);
+        let button_rows = button_count > 0 ? 2 : 0;
+        let min_height = 4 + button_rows;
+        let available = screen_area.height - 2;
+        if (available < min_height) { return; }
+
+        let wanted = (int)lines.length() + min_height;
+        let height = options.height > 0 ? options.height : wanted;
+        if (height > available) { height = available; }
+        if (height < min_height) { height = min_height; }
+
+        if (wanted > height) {
+            let narrower = text_width - 2;
+            if (narrower >= 1) { lines = TuiText::wrap(text, narrower); }
+        }
+
+        let box_area = screen_area.center(width, height);
         let style = frame.theme.dialog;
         let shadow = TuiRect::new(box_area.x + 2, box_area.y + 1, box_area.width, box_area.height);
         frame.screen.restyle(shadow.intersect(screen_area), frame.theme.dialog_shadow);
         frame.screen.fill(box_area, ' ', style);
         let inside = TuiDraw::box(frame, box_area, title, style);
         let body = inside.inset_xy(TUI_DIALOG_PADDING, 1);
-        for i in 0..(int)lines.length() {
-            let span = lines.get((usize)i);
-            frame.screen.bytes_in(body, body.x, body.y + i, text + span.start, span.length, style);
+
+        let text_rows = body.height - button_rows;
+        let text_area = TuiRect::new(body.x, body.y, body.width, text_rows);
+        if (!text_area.is_empty()) {
+            let content = TuiScrollArea::draw(frame, text_area, (int)lines.length(), &state.scroll);
+            for i in state.scroll.offset..state.scroll.end() {
+                let span = lines.get((usize)i);
+                frame.screen.bytes_in(content, content.x, content.y + i - state.scroll.offset,
+                                      text + span.start, span.length, style);
+            }
         }
-        if button_count > 0 {
-            TuiDialog::draw_buttons(frame, body, body.bottom() - 1, buttons, button_count, state.chosen, style);
+
+        if (button_count > 0 && body.height > 0) {
+            state.clamp_chosen(button_count, enabled);
+            TuiDialog::draw_buttons(frame, body, body.bottom() - 1, buttons, button_count,
+                                    state.chosen, enabled, style);
         }
+    }
+
+    fn button_enabled(enabled: bool*, index: int) -> bool {
+        return enabled == NULL || enabled[index];
+    }
+
+    // The first enabled button from `start` going in `step`, or -1.
+    fn find_enabled(enabled: bool*, count: int, start: int, step: int) -> int {
+        let i = start;
+        while (i >= 0 && i < count) {
+            if (TuiDialog::button_enabled(enabled, i)) { return i; }
+            i += step;
+        }
+        return -1;
     }
 
     // Buttons right-aligned on row `y`, as "[ label ]".
     fn draw_buttons(frame: TuiFrame*, area: TuiRect, y: int, buttons: char**, count: int,
-                    chosen: int, style: TuiStyle) {
+                    chosen: int, enabled: bool*, style: TuiStyle) {
         let total = 0;
         for i in 0..count { total += TuiText::width(buttons[i]) + 4 + 1; }
         let x = area.right() - total + 1;
-        if x < area.x { x = area.x; }
+        if (x < area.x) { x = area.x; }
         for i in 0..count {
-            let button_style = if i == chosen { frame.theme.selected } else { style };
+            let button_style = i == chosen ? frame.theme.selected
+                                           : (TuiDialog::button_enabled(enabled, i) ? style : frame.theme.dimmed);
             x += frame.screen.text_in(area, x, y, "[ ", button_style);
             x += frame.screen.text_in(area, x, y, buttons[i], button_style);
             x += frame.screen.text_in(area, x, y, " ]", button_style);

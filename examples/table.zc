@@ -1,0 +1,100 @@
+// Testimonies as a table: who said what, and how strong it is. Up and Down
+// move, Enter opens the selected statement in a dialog.
+//
+//   make && build/table
+//
+// q quits.
+
+import "std/io.zc"
+import "../src/tui.zc"
+
+struct Testimonies {
+    table: TuiTableState;
+    dialog: TuiDialogState;
+    open: int;      // -1: no dialog
+}
+
+impl Testimonies {
+    fn rows(self) -> Vec<TuiTableRow> {
+        let warning = TuiStyle::plain().with_foreground(TuiColor::rgb(0xffb000));
+        let hard = TuiStyle::plain().with_foreground(TuiColor::rgb(0x2ec4b6));
+        let soft = TuiStyle::plain().with_foreground(TuiColor::indexed(245));
+        let rows = Vec<TuiTableRow>::new();
+        let nuria: char*[3] = ["Nuria Sanz", "Un hombre joven discutia con Ramon", "INCOMPATIBLE"];
+        rows.push(TuiTableRow::item(nuria, 3, 0).with_style(2, warning));
+        let alex: char*[3] = ["Alex Vallmoll", "Yo no estuve en el piso esa noche", "INCOMPATIBLE"];
+        rows.push(TuiTableRow::item(alex, 3, 1).with_style(2, warning));
+        let boot: char*[3] = ["F4 huellas", "Bota talla 44 en el felpudo", "DURO"];
+        rows.push(TuiTableRow::item(boot, 3, 2).with_style(2, hard));
+        let neighbor: char*[3] = ["Tomas Vidal", "Oyo la puerta sobre las 22:00", "BLANDO"];
+        rows.push(TuiTableRow::item(neighbor, 3, 3).with_style(2, soft));
+        return rows;
+    }
+
+    fn detail(self) -> char* {
+        match self.open {
+            0 => { return "Nuria vio a un hombre joven discutir con Ramon en la cocina, sobre las 21:30. No supo decir quien era. Su declaracion choca con la de Alex."; },
+            1 => { return "Alex afirma que paso la noche en el taller. Las huellas de una bota talla 44 en el felpudo del piso lo situan alli. Una de las dos cosas es falsa."; },
+            2 => { return "Informe forense: huella parcial de suela en el felpudo. La talla y el dibujo coinciden con las botas de Alex Vallmoll. Prueba dura."; },
+            _ => { return "Tomas Vidal oyo la puerta de la calle sobre las 22:00, pero no miro por la ventana. Testimonio blando: no situa a nadie."; },
+        }
+    }
+
+    fn title(self) -> char* {
+        match self.open {
+            0 => { return "Nuria Sanz"; },
+            1 => { return "Alex Vallmoll"; },
+            2 => { return "F4 huellas"; },
+            _ => { return "Tomas Vidal"; },
+        }
+    }
+}
+
+impl TuiApp for Testimonies {
+    fn key(self, frame: TuiFrame*, key: TuiKey) {
+        if (self.open >= 0) {
+            let result = self.dialog.handle(key, 0);
+            match result {
+                TuiDialogResult::Closed => { self.open = -1; },
+                _ => {},
+            }
+            return;
+        }
+
+        let rows = self.rows();
+        if (self.table.handle(&rows, key)) { return; }
+        match key {
+            TuiKey::Enter => {
+                self.open = self.table.selected;
+                self.dialog.reset();
+            },
+            TuiKey::Char(c) => { if (c == 'q') { frame.quit(); } },
+            _ => {},
+        }
+    }
+
+    fn view(self, frame: TuiFrame*) {
+        let (footer, body) = frame.area().take_bottom(1);
+        let columns: TuiTableColumn[3] = [
+            TuiTableColumn::new("TESTIGO", 14, false),
+            TuiTableColumn::new("DECLARACION", 0, false),
+            TuiTableColumn::new("ESTADO", 14, true),
+        ];
+        let rows = self.rows();
+        TuiTable::draw(frame, body, columns, 3, &rows, &self.table, true);
+        frame.screen.text(1, footer.y, "↑/↓ move  Enter open  q quit", frame.theme.muted);
+
+        if (self.open >= 0) {
+            TuiDialog::draw(frame, self.title(), self.detail(), NULL, 0, &self.dialog);
+        }
+    }
+}
+
+fn main() {
+    let app = Testimonies {
+        table: TuiTableState::new(),
+        dialog: TuiDialogState::new(),
+        open: -1,
+    };
+    if (!Tui::run(&app)) { println("table needs an interactive terminal."); }
+}

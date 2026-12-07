@@ -133,6 +133,16 @@ impl TuiStyle {
         return style;
     }
     fn has(self, attribute: u8) -> bool { return (self.attributes & attribute) != 0; }
+
+    // `top` over this style: its colors when it sets them, its attributes
+    // added. A plain `top` leaves this style as it is.
+    fn overlay(self, top: TuiStyle) -> TuiStyle {
+        let style = *self;
+        if (!top.foreground.is_default()) { style.foreground = top.foreground; }
+        if (!top.background.is_default()) { style.background = top.background; }
+        style.attributes = style.attributes | top.attributes;
+        return style;
+    }
 }
 
 @derive(Eq, Copy)

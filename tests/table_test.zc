@@ -1,0 +1,116 @@
+import "std/io.zc"
+import "../src/tui.zc"
+
+fn row_of(terminal: TuiTestTerminal*, y: int) -> String { return terminal.frame.screen.row_text(y); }
+
+fn plain_frame(terminal: TuiTestTerminal*) {
+    terminal.frame.theme.border_chars = TuiBorder::ascii();
+    terminal.frame.screen.clear();
+}
+
+fn complaint_rows() -> Vec<TuiTableRow> {
+    let rows = Vec<TuiTableRow>::new();
+    let nuria: char*[3] = ["Nuria Sanz", "Un hombre joven discutia", "INCOMPATIBLE"];
+    rows.push(TuiTableRow::item(nuria, 3, 10));
+    let alex: char*[3] = ["Alex Vallmoll", "Yo no estuve en el piso", "DURO"];
+    rows.push(TuiTableRow::item(alex, 3, 20)
+                  .with_style(2, TuiStyle::plain().with_foreground(TuiColor::red())));
+    let forensic: char*[3] = ["F4 huellas", "Bota t.44 en el felpudo", "DURO"];
+    rows.push(TuiTableRow::item(forensic, 3, 30).dimmed());
+    return rows;
+}
+
+fn complaint_columns(columns: TuiTableColumn*) {
+    columns[0] = TuiTableColumn::new("TESTIGO", 10, false);
+    columns[1] = TuiTableColumn::new("DECLARACION", 0, false);
+    columns[2] = TuiTableColumn::new("ESTADO", 8, true);
+}
+
+test "table draws the header and the cells" {
+    let rows = complaint_rows();
+    let columns: TuiTableColumn[3];
+    complaint_columns(columns);
+    let state = TuiTableState::new();
+    let terminal = TuiTestTerminal::new(40, 4);
+    plain_frame(&terminal);
+    TuiTable::draw(&terminal.frame, terminal.frame.area(), columns, 3, &rows, &state, true);
+
+    assert(row_of(&terminal, 0).contains_str("TESTIGO"), "first header");
+    assert(row_of(&terminal, 0).contains_str("DECLARACION"), "second header");
+    assert(terminal.frame.screen.cell(34, 0).ch == 'E', "right-aligned header");
+    assert(terminal.frame.screen.cell(39, 0).ch == 'O', "right-aligned header ends at the edge");
+    assert(row_of(&terminal, 1).contains_str("Nuria Sanz"), "first row");
+    assert(row_of(&terminal, 1).contains_str("Un hombre joven d…"), "the middle column cuts with an ellipsis");
+    assert(terminal.frame.screen.cell(39, 1).ch == 0x2026, "the right column cuts too");
+    assert(terminal.frame.screen.cell(39, 2).style.foreground == TuiColor::red(), "a cell can have its own color");
+}
+
+test "table marks the selected row" {
+    let rows = complaint_rows();
+    let columns: TuiTableColumn[3];
+    complaint_columns(columns);
+    let state = TuiTableState::new();
+    state.handle(&rows, TuiKey::Down);
+    let terminal = TuiTestTerminal::new(40, 4);
+    plain_frame(&terminal);
+    TuiTable::draw(&terminal.frame, terminal.frame.area(), columns, 3, &rows, &state, true);
+
+    assert(state.selected == 1, "the second row");
+    assert(terminal.frame.screen.cell(0, 2).style == terminal.frame.theme.selected, "the selected row is filled");
+    assert(terminal.frame.screen.cell(0, 1).style != terminal.frame.theme.selected, "the others are not");
+
+    terminal.frame.screen.clear();
+    terminal.frame.theme = TuiTheme::default();
+    TuiTable::draw(&terminal.frame, terminal.frame.area(), columns, 3, &rows, &state, false);
+    assert(terminal.frame.screen.cell(0, 2).style == terminal.frame.theme.selected_unfocused, "unfocused selection");
+}
+
+test "table scrolls to keep the selection visible" {
+    let rows = Vec<TuiTableRow>::new();
+    for i in 0..10 {
+        let cells: char*[1] = ["row"];
+        rows.push(TuiTableRow::item(cells, 1, i));
+    }
+    let columns: TuiTableColumn[1] = [TuiTableColumn::new("ROW", 0, false)];
+    let state = TuiTableState::new();
+    let terminal = TuiTestTerminal::new(10, 4);
+    plain_frame(&terminal);
+    for _ in 0..5 { state.handle(&rows, TuiKey::Down); }
+    TuiTable::draw(&terminal.frame, terminal.frame.area(), columns, 1, &rows, &state, true);
+
+    assert(state.selected == 5, "the sixth row");
+    assert(state.scroll.offset == 3, "rows 3 to 5 are shown");
+    assert(terminal.frame.screen.cell(9, 2).ch == TUI_SCROLL_THUMB, "the thumb follows the view");
+}
+
+test "table keeps the value when rows change" {
+    let rows = complaint_rows();
+    let state = TuiTableState::tracking_value();
+    state.select_value(&rows, 20);
+    let changed = Vec<TuiTableRow>::new();
+    let first: char*[1] = ["New"];
+    let second: char*[1] = ["Nuria"];
+    let third: char*[1] = ["Alex"];
+    changed.push(TuiTableRow::item(first, 1, 5));
+    changed.push(TuiTableRow::item(second, 1, 10));
+    changed.push(TuiTableRow::item(third, 1, 20));
+    state.fix(&changed);
+    assert(state.selected == 2, "still on the same value");
+}
+
+test "table keys move and stop at the ends" {
+    let rows = complaint_rows();
+    let state = TuiTableState::new();
+    state.handle(&rows, TuiKey::End);
+    assert(state.selected == 2, "End goes to the last row");
+    state.handle(&rows, TuiKey::Down);
+    assert(state.selected == 2, "stops at the end");
+    state.handle(&rows, TuiKey::Home);
+    assert(state.selected == 0, "Home goes to the first row");
+    state.handle(&rows, TuiKey::Up);
+    assert(state.selected == 0, "stops at the start");
+    state.scroll.layout(3, 2);
+    state.handle(&rows, TuiKey::PageDown);
+    assert(state.selected == 2, "a page down lands on the last row");
+    assert(state.selected_value_or(&rows, -1) == 30, "the selected value");
+}

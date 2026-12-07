@@ -1,0 +1,270 @@
+// A table: a header, rows of cells and one selected row. The columns and the
+// rows come from the caller every frame; the table only keeps the selection
+// and the scroll in a `TuiTableState`.
+//
+// Each row carries the value it stands for, like the rows of `TuiList`, so the
+// key handler and the view cannot disagree. The columns without a width share
+// what is left; a column may align its text to the right, for numbers.
+
+import "std/vec.zc"
+import "./tui_scroll.zc"
+
+def TUI_TABLE_MAX_COLUMNS = 8;
+def TUI_TABLE_GAP = 2;
+
+enum TuiTableRowKind { Item, Dimmed }
+
+@derive(Copy)
+struct TuiTableColumn {
+    label: char*;
+    width: int;        // cells; 0 shares what is left
+    align_right: bool;
+}
+
+impl TuiTableColumn {
+    fn new(label: char*, width: int, align_right: bool) -> TuiTableColumn {
+        return TuiTableColumn { label: label, width: width, align_right: align_right };
+    }
+}
+
+@derive(Copy)
+struct TuiTableRow {
+    cells: char*[8];
+    styles: TuiStyle[8];   // per cell; plain inherits the row's style
+    count: int;
+    value: int;
+    kind: TuiTableRowKind;
+    struck: bool;
+}
+
+impl TuiTableRow {
+    fn item(cells: char**, count: int, value: int) -> TuiTableRow {
+        let shown = count < TUI_TABLE_MAX_COLUMNS ? count : TUI_TABLE_MAX_COLUMNS;
+        if (shown < 0) { shown = 0; }
+        let plain = TuiStyle::plain();
+        let row = TuiTableRow {
+            cells: [NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL],
+            styles: [plain, plain, plain, plain, plain, plain, plain, plain],
+            count: shown,
+            value: value,
+            kind: TuiTableRowKind::Item,
+            struck: false,
+        };
+        for i in 0..shown { row.cells[i] = cells[i]; }
+        return row;
+    }
+
+    // Selectable, but drawn as not available.
+    fn dimmed(self) -> TuiTableRow {
+        let row = *self;
+        row.kind = TuiTableRowKind::Dimmed;
+        return row;
+    }
+
+    fn struck_out(self) -> TuiTableRow {
+        let row = *self;
+        row.struck = true;
+        return row;
+    }
+
+    // Draws one cell with a style of its own, such as a warning color for a
+    // status.
+    fn with_style(self, column: int, style: TuiStyle) -> TuiTableRow {
+        let row = *self;
+        if (column >= 0 && column < TUI_TABLE_MAX_COLUMNS) { row.styles[column] = style; }
+        return row;
+    }
+}
+
+struct TuiTableState {
+    selected: int;
+    scroll: TuiScrollState;
+    track_value: bool;    // keep the selection on the same value when rows change
+    selected_value: int;
+}
+
+impl TuiTableState {
+    fn new() -> TuiTableState {
+        return TuiTableState { selected: 0, scroll: TuiScrollState::new() };
+    }
+
+    // A table whose rows change on their own: the selection follows the
+    // selected row's value, not its position.
+    fn tracking_value() -> TuiTableState {
+        let state = TuiTableState::new();
+        state.track_value = true;
+        return state;
+    }
+
+    fn reset(self) {
+        self.selected = 0;
+        self.scroll.scroll_to_start();
+    }
+
+    // The selected row's value, or `fallback` if there are no rows.
+    fn selected_value_or(self, rows: Vec<TuiTableRow>*, fallback: int) -> int {
+        self.fix(rows);
+        if (rows.is_empty()) { return fallback; }
+        return rows.get((usize)self.selected).value;
+    }
+
+    // Selects the row with this value, if there is one.
+    fn select_value(self, rows: Vec<TuiTableRow>*, value: int) {
+        for i in 0..rows.length() {
+            if (rows.get(i).value == value) {
+                self.selected = (int)i;
+                self.selected_value = value;
+                return;
+            }
+        }
+    }
+
+    // Keeps the selection inside the rows and remembers its value.
+    fn fix(self, rows: Vec<TuiTableRow>*) {
+        let count = (int)rows.length();
+        if (count == 0) {
+            self.selected = 0;
+            self.scroll.scroll_to_start();
+            return;
+        }
+        if (self.track_value) { self.select_value(rows, self.selected_value); }
+        if (self.selected >= count) { self.selected = count - 1; }
+        if (self.selected < 0) { self.selected = 0; }
+        self.selected_value = rows.get((usize)self.selected).value;
+    }
+
+    // Moves `steps` rows up (negative) or down; stops at the ends.
+    fn move_by(self, count: int, steps: int) {
+        let step = steps < 0 ? -1 : 1;
+        let left = steps < 0 ? -steps : steps;
+        while (left > 0) {
+            let next = self.selected + step;
+            if (next < 0 || next >= count) { break; }
+            self.selected = next;
+            left -= 1;
+        }
+    }
+
+    // Arrows, Home/End and PageUp/PageDown. True if the key moved the table.
+    fn handle(self, rows: Vec<TuiTableRow>*, key: TuiKey) -> bool {
+        self.fix(rows);
+        let count = (int)rows.length();
+        if (count == 0) { return false; }
+        match key {
+            TuiKey::Up => { self.move_by(count, -1); return true; },
+            TuiKey::Down => { self.move_by(count, 1); return true; },
+            TuiKey::PageUp => { self.move_by(count, -self.scroll.page); return true; },
+            TuiKey::PageDown => { self.move_by(count, self.scroll.page); return true; },
+            TuiKey::Home => { self.selected = 0; return true; },
+            TuiKey::End => { self.selected = count - 1; return true; },
+            _ => { return false; },
+        }
+    }
+}
+
+struct TuiTable {}
+
+impl TuiTable {
+    // Draws the header and the rows that fit in `area`. Without focus the
+    // selected row uses the theme's `selected_unfocused` style.
+    fn draw(frame: TuiFrame*, area: TuiRect, columns: TuiTableColumn*, column_count: int,
+            rows: Vec<TuiTableRow>*, state: TuiTableState*, focused: bool) {
+        if (area.is_empty() || column_count <= 0) { return; }
+
+        state.fix(rows);
+        let rows_area = TuiRect::new(area.x, area.y + 1, area.width, area.height - 1);
+        let content = rows_area;
+        if (!rows_area.is_empty()) {
+            state.scroll.layout((int)rows.length(), rows_area.height);
+            state.scroll.reveal(state.selected);
+            content = TuiScrollArea::draw(frame, rows_area, (int)rows.length(), &state.scroll);
+        }
+
+        let table_width = rows_area.is_empty() ? area.width : content.width;
+        let widths: int[8] = [0, 0, 0, 0, 0, 0, 0, 0];
+        TuiTable::compute_widths(columns, column_count, table_width, widths);
+        TuiTable::draw_header(frame, TuiRect::new(area.x, area.y, table_width, 1), columns, column_count, widths);
+
+        if (rows_area.is_empty() || content.width <= 0) { return; }
+        for index in state.scroll.offset..state.scroll.end() {
+            let line = TuiRect::new(content.x, content.y + index - state.scroll.offset, content.width, 1);
+            TuiTable::draw_row(frame, line, columns, column_count, widths, rows.get((usize)index),
+                               index == state.selected, focused);
+        }
+    }
+
+    // The columns' widths in `width` cells, `TUI_TABLE_GAP` apart. The columns
+    // without a width share what the fixed ones leave; the last one takes the
+    // rounding rest.
+    fn compute_widths(columns: TuiTableColumn*, count: int, width: int, widths: int*) {
+        let fixed = 0;
+        let shared = 0;
+        for i in 0..count {
+            if (columns[i].width > 0) { fixed += columns[i].width; } else { shared += 1; }
+        }
+        let left = width - (count - 1) * TUI_TABLE_GAP - fixed;
+        if (left < 0) { left = 0; }
+        let handed = 0;
+        let seen = 0;
+        for i in 0..count {
+            if (columns[i].width > 0) {
+                widths[i] = columns[i].width;
+                continue;
+            }
+            seen += 1;
+            if (shared == 0) {
+                widths[i] = 0;
+                continue;
+            }
+            let share = seen == shared ? left - handed : left / shared;
+            if (share < 0) { share = 0; }
+            widths[i] = share;
+            handed += share;
+        }
+    }
+
+    fn draw_header(frame: TuiFrame*, line: TuiRect, columns: TuiTableColumn*, count: int, widths: int*) {
+        let x = line.x;
+        for i in 0..count {
+            let width = widths[i];
+            let cell = TuiRect::new(x, line.y, width, 1);
+            TuiTable::draw_cell(frame, cell, columns[i].align_right, columns[i].label, frame.theme.header);
+            x += width + TUI_TABLE_GAP;
+        }
+    }
+
+    fn draw_row(frame: TuiFrame*, line: TuiRect, columns: TuiTableColumn*, column_count: int,
+                widths: int*, row: TuiTableRow, selected: bool, focused: bool) {
+        let style = frame.theme.text;
+        if (row.kind == TuiTableRowKind::Dimmed) { style = frame.theme.dimmed; }
+        if (row.struck) { style = style.with(TUI_STRIKE); }
+        if (selected) {
+            style = focused ? frame.theme.selected : frame.theme.selected_unfocused;
+            if (row.kind == TuiTableRowKind::Dimmed) { style = style.with(TUI_DIM); }
+            if (row.struck) { style = style.with(TUI_STRIKE); }
+            frame.screen.fill(line, ' ', style);
+        }
+
+        let x = line.x;
+        for i in 0..column_count {
+            let width = widths[i];
+            let cell = TuiRect::new(x, line.y, width, 1);
+            let text = i < row.count ? row.cells[i] : "";
+            TuiTable::draw_cell(frame, cell, columns[i].align_right, text, style.overlay(row.styles[i]));
+            x += width + TUI_TABLE_GAP;
+        }
+    }
+
+    // A cell's text, cut to its column; right-aligned when the column says so.
+    fn draw_cell(frame: TuiFrame*, area: TuiRect, align_right: bool, text: char*, style: TuiStyle) {
+        if (area.width <= 0 || text == NULL || text[0] == 0) { return; }
+        if (align_right) {
+            let width = TuiText::width(text);
+            let x = area.right() - width;
+            if (x < area.x) { x = area.x; }
+            TuiDraw::text_ellipsis(frame, area, x, area.y, text, style);
+            return;
+        }
+        TuiDraw::text_ellipsis(frame, area, area.x, area.y, text, style);
+    }
+}

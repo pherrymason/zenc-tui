@@ -83,9 +83,9 @@ an arena that is emptied after each frame.
 | `src/tui_renderer.zc` | the diff from one screen to the next, as bytes |
 | `src/tui_theme.zc` | `TuiTheme`: the styles widgets draw with |
 | `src/tui_app.zc` | `TuiApp`, `TuiFrame`, `Tui::run`, `TuiTestTerminal` (for tests) |
-| `src/widgets/` | box, scroll area, list, text view, list with detail, dialog, tabs, toast, meter and sparkline, typewriter, timeline, transcript |
+| `src/widgets/` | box, scroll area, list, table, text view, list with detail, dialog, tabs, toast, meter and sparkline, typewriter, timeline, transcript |
 
-Everything that scrolls (list, text view, transcript) keeps a
+Everything that scrolls (list, table, text view, transcript, a long dialog) keeps a
 `TuiScrollState`: the offset, the keys (arrows, PageUp/PageDown, Home/End),
 `reveal(row)` and, with `TuiScrollState::following()`, staying at the end like
 a chat until the user scrolls up. A scroll bar shows on the right only when
@@ -106,6 +106,7 @@ for i in self.scroll.offset..self.scroll.end() {
 | `keys` | the keys the decoder reads |
 | `fruits` | a list whose rows change on their own; the selection follows its value |
 | `notebook` | tabs, list with detail, side panel, dialogs, toast |
+| `table` | a table of testimonies, with the selected statement in a dialog |
 | `calendar` | the timeline: a team's day, tentative meetings shaded, double bookings in red, a time cursor |
 | `monitor` | meters with gradients, slots, sparklines, heat strip, a process list, values that glide |
 | `chat` | a conversation in a scrolling log, the answer typing itself at the bottom, twinkling stars, load meter and signal line |
@@ -114,7 +115,7 @@ for i in self.scroll.offset..self.scroll.end() {
 
 ```sh
 make test        # every tests/*_test.zc, in parallel
-make examples    # build/keys, fruits, notebook, calendar, monitor, chat
+make examples    # build/keys, fruits, notebook, calendar, monitor, chat, table
 ```
 
 Tests draw apps with `TuiTestTerminal` and compare the screen as text:

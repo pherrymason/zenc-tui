@@ -1,0 +1,60 @@
+import "std/io.zc"
+import "../src/tui.zc"
+
+fn plain_frame(terminal: TuiTestTerminal*) {
+    terminal.frame.theme.border_chars = TuiBorder::ascii();
+    terminal.frame.screen.clear();
+}
+
+test "long dialog text scrolls before a key closes it" {
+    let text: char* = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten";
+    let state = TuiDialogState::new();
+    let terminal = TuiTestTerminal::new(40, 8);
+    plain_frame(&terminal);
+    TuiDialog::draw(&terminal.frame, "Report", text, NULL, 0, &state);
+    assert(state.scroll.overflows(), "ten lines do not fit in two");
+    assert(terminal.frame.screen.cell(10, 6).ch == '+', "the box stays inside the screen");
+
+    let down = state.handle(TuiKey::Down, 0);
+    let pending = match down { TuiDialogResult::Pending => true, _ => false };
+    assert(pending, "an arrow scrolls");
+    assert(state.scroll.offset == 1, "one line down");
+    let closed = state.handle(TuiKey::Char('x'), 0);
+    let is_closed = match closed { TuiDialogResult::Closed => true, _ => false };
+    assert(is_closed, "any other key closes it");
+}
+
+test "dialog skips disabled buttons" {
+    let state = TuiDialogState::new();
+    let enabled: bool[2] = [false, true];
+    state.handle_options(TuiKey::Up, 2, enabled, TuiDialogOptions::default());
+    assert(state.chosen == 1, "the choice moves off a disabled button");
+    let answer = state.handle_options(TuiKey::Enter, 2, enabled, TuiDialogOptions::default());
+    let chosen = match answer { TuiDialogResult::Chosen(i) => i, _ => -1 };
+    assert(chosen == 1, "the enabled button answers");
+
+    let none: bool[2] = [false, false];
+    let stuck = state.handle_options(TuiKey::Enter, 2, none, TuiDialogOptions::default());
+    let pending = match stuck { TuiDialogResult::Pending => true, _ => false };
+    assert(pending, "no button can be chosen when all are disabled");
+}
+
+test "a dismissible dialog closes with Escape" {
+    let state = TuiDialogState::new();
+    let options = TuiDialogOptions { width: 0, height: 0, dismissible: true };
+    let result = state.handle_options(TuiKey::Escape, 2, NULL, options);
+    let closed = match result { TuiDialogResult::Closed => true, _ => false };
+    assert(closed, "Escape closed it");
+}
+
+test "dialog options set the box size" {
+    let state = TuiDialogState::new();
+    let terminal = TuiTestTerminal::new(60, 20);
+    plain_frame(&terminal);
+    let options = TuiDialogOptions { width: 30, height: 7, dismissible: false };
+    TuiDialog::draw_options(&terminal.frame, "Sized", "Body", NULL, 0, &state, NULL, options);
+    assert(terminal.frame.screen.cell(15, 6).ch == '+', "top left");
+    assert(terminal.frame.screen.cell(44, 6).ch == '+', "top right");
+    assert(terminal.frame.screen.cell(15, 12).ch == '+', "bottom left");
+    assert(terminal.frame.screen.cell(44, 12).ch == '+', "bottom right");
+}
