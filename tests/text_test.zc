@@ -1,0 +1,66 @@
+import "../src/tui_text.zc"
+
+fn line(text: char*, lines: Vec<TuiSpan>*, i: usize, expected: char*) -> bool {
+    let span = lines.get(i);
+    return span.length == strlen(expected) && strncmp(text + span.start, expected, span.length) == 0;
+}
+
+test "rune widths" {
+    assert(TuiText::rune_width('a') == 1, "ASCII");
+    assert(TuiText::rune_width(0xF1) == 1, "ñ");
+    assert(TuiText::rune_width(0x4E2D) == 2, "中");
+    assert(TuiText::rune_width(0x1F600) == 2, "emoji");
+    assert(TuiText::rune_width(0x301) == 0, "combining accent");
+    assert(TuiText::rune_width(0x200D) == 0, "ZWJ");
+    assert(TuiText::rune_width(9) == 0, "control");
+}
+
+test "width of a text" {
+    assert(TuiText::width("hola") == 4, "ASCII");
+    assert(TuiText::width("ñandú") == 5, "Latin");
+    assert(TuiText::width("中文") == 4, "CJK");
+    assert(TuiText::width("a😀b") == 4, "emoji");
+}
+
+test "fit does not split runes or wide characters" {
+    assert(TuiText::fit("hola", 2) == 2, "ASCII");
+    assert(TuiText::fit("ñandú", 2) == 3, "ñ takes two bytes");
+    assert(TuiText::fit("中文", 3) == 3, "the second one does not fit");
+    assert(TuiText::fit("hola", 10) == 4, "fits whole");
+}
+
+test "wrap by words" {
+    let text = "el perro de san roque";
+    let lines = TuiText::wrap(text, 10);
+    assert(lines.length() == 3, "three lines");
+    assert(line(text, &lines, 0, "el perro"), "first");
+    assert(line(text, &lines, 1, "de san"), "second");
+    assert(line(text, &lines, 2, "roque"), "third");
+}
+
+test "wrap cuts long words and respects line breaks" {
+    let long_word = "abcdefghij";
+    let lines = TuiText::wrap(long_word, 4);
+    assert(lines.length() == 3, "three chunks");
+    assert(line(long_word, &lines, 0, "abcd"), "chunk 1");
+    assert(line(long_word, &lines, 2, "ij"), "chunk 3");
+
+    let paragraphs = "uno\n\ndos";
+    let split = TuiText::wrap(paragraphs, 20);
+    assert(split.length() == 3, "empty line between paragraphs");
+    assert(line(paragraphs, &split, 1, ""), "empty");
+    assert(line(paragraphs, &split, 2, "dos"), "two");
+}
+
+test "wrap with the space exactly at the edge" {
+    let text = "abcd efgh";
+    let lines = TuiText::wrap(text, 4);
+    assert(lines.length() == 2, "two lines");
+    assert(line(text, &lines, 0, "abcd"), "first");
+    assert(line(text, &lines, 1, "efgh"), "second");
+}
+
+test "wrap of empty text gives one empty line" {
+    let lines = TuiText::wrap("", 10);
+    assert(lines.length() == 1, "one line");
+}

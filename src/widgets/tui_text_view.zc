@@ -1,0 +1,24 @@
+// A block of text wrapped to its area, with vertical scroll. For long reads:
+// a report, the detail of a list row. The scroll state is a TuiScrollState.
+
+import "./tui_scroll.zc"
+
+struct TuiTextView {}
+
+impl TuiTextView {
+    // Wraps `text` to the area and draws the lines in view. Paragraphs are
+    // separated by '\n'. When the text does not fit, it is wrapped one column
+    // narrower to leave room for the scroll bar.
+    fn draw(frame: TuiFrame*, area: TuiRect, text: char*, style: TuiStyle, state: TuiScrollState*) {
+        if area.is_empty() { return; }
+        let width = area.width;
+        width -= TuiScrollArea::bar_width((int)TuiText::wrap(text, width).length(), area);
+        let lines = TuiText::wrap(text, width);
+        let content = TuiScrollArea::draw(frame, area, (int)lines.length(), state);
+        for row in state.offset..state.end() {
+            let span = lines.get((usize)row);
+            frame.screen.bytes_in(content, content.x, content.y + row - state.offset,
+                                  text + span.start, span.length, style);
+        }
+    }
+}

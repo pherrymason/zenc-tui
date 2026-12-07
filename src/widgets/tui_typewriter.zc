@@ -1,0 +1,93 @@
+// Text that writes itself, a few characters at a time. The text is wrapped
+// to its area from the start, so a word never jumps to the next line halfway
+// through. Punctuation takes longer, like a pause in speech. While it types it
+// asks the loop for frames; `finish` shows the rest at once (a key press).
+
+import "./tui_box.zc"
+
+def TUI_TYPEWRITER_SENTENCE_PAUSE = 10;   // extra characters of time after . ! ?
+def TUI_TYPEWRITER_COMMA_PAUSE = 4;       // after , ; :
+
+struct TuiTypewriter {
+    started_ms: u64;
+    chars_per_second: int;
+    finished: bool;
+    done: bool;       // everything was shown in the last draw
+}
+
+impl TuiTypewriter {
+    fn new(chars_per_second: int) -> TuiTypewriter {
+        return TuiTypewriter { started_ms: 0, chars_per_second: chars_per_second, finished: true, done: true };
+    }
+
+    // Starts typing from the beginning (a new text).
+    fn start(self, frame: TuiFrame*) {
+        self.started_ms = frame.now_ms;
+        self.finished = false;
+        self.done = false;
+    }
+
+    // Shows the whole text from the next draw.
+    fn finish(self) { self.finished = true; }
+
+    fn is_done(self) -> bool { return self.done; }
+
+    fn pause_after(r: rune) -> int {
+        if r == '.' || r == '!' || r == '?' { return TUI_TYPEWRITER_SENTENCE_PAUSE; }
+        if r == ',' || r == ';' || r == ':' { return TUI_TYPEWRITER_COMMA_PAUSE; }
+        return 0;
+    }
+
+    // How many bytes of `text` show at this frame's time. Marks the writer
+    // done when it reaches the end; while it types, asks for the next frame.
+    // `draw` and `TuiTranscript` both use it, so the pace is the same.
+    fn visible_bytes(self, frame: TuiFrame*, text: char*) -> usize {
+        let length = strlen(text);
+        if self.finished {
+            self.done = true;
+            return length;
+        }
+        let budget: i64 = (i64)(frame.now_ms - self.started_ms) * (i64)self.chars_per_second / 1000;
+        let spent: i64 = 0;
+        let index: usize = 0;
+        while index < length && spent < budget {
+            let used: usize = 0;
+            let r = TuiText::rune_at(text, length, index, &used);
+            index += used;
+            spent += 1 + (i64)TuiTypewriter::pause_after(r);
+        }
+        self.done = index >= length;
+        if !self.done {
+            let speed = self.chars_per_second;
+            if speed < 1 { speed = 1; }
+            frame.wake_in(1000 / speed);
+        }
+        return index;
+    }
+
+    // Draws as much of `text` as the time allows, with a block cursor after
+    // the last character while it types.
+    fn draw(self, frame: TuiFrame*, area: TuiRect, text: char*, style: TuiStyle, cursor: TuiColor) {
+        if area.is_empty() { return; }
+        let limit = self.visible_bytes(frame, text);
+        let lines = TuiText::wrap(text, area.width);
+        for row in 0..(int)lines.length() {
+            if row >= area.height { break; }
+            let span = lines.get((usize)row);
+            let shown = TuiTypewriter::shown_in_span(span, limit);
+            let used = frame.screen.bytes_in(area, area.x, area.y + row, text + span.start, shown, style);
+            if !self.done && limit <= span.start + span.length {
+                frame.screen.put(area.x + used, area.y + row, 0x2588, TuiStyle::plain().with_foreground(cursor));
+                break;
+            }
+        }
+    }
+
+    // Bytes of a wrapped line that show when the first `limit` bytes of the
+    // text show.
+    fn shown_in_span(span: TuiSpan, limit: usize) -> usize {
+        if limit <= span.start { return 0; }
+        if limit >= span.start + span.length { return span.length; }
+        return limit - span.start;
+    }
+}

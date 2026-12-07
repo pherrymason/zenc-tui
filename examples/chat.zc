@@ -1,0 +1,304 @@
+// A chat with a ship's computer: pick a question and the answer types itself
+// letter by letter. The whole conversation stays in a scrolling log; the
+// computer's load and its link signal show on the left.
+//
+//   zc run -w examples/chat.zc -o build/chat
+//
+// Up/Down pick a question, Enter asks it (or shows the whole answer while it
+// types). PageUp/PageDown scroll the log, Tab moves the arrows between the
+// questions and the log, q quits.
+
+import "std/io.zc"
+import "../src/tui.zc"
+
+def QUESTION_COUNT = 6;
+def SIGNAL = 40;
+def ART_LINES = 11;
+def ART_WIDTH = 28;
+def SPEAKER_WIDTH = 10;
+
+enum Focus { Questions, History }
+
+let ART: const char*[11] = [
+    "      *        `      +     ",
+    "  `       _.-''''-._     `  ",
+    "        .'  .--.    '.      ",
+    "   +   /   (    )     \\   * ",
+    "      |     '--'   ()  |    ",
+    " -====|================|===-",
+    "      \\      .-.      /     ",
+    "  *    '.   (   )   .'    ` ",
+    "         '-._'-'_.-'        ",
+    "    `         +        *    ",
+    "        *         `         ",
+];
+
+struct Chat {
+    questions: char*[6];
+    answers: char*[6];
+    load_change: f64[6];    // how much each answer makes the computer work
+    estimate: bool[6];      // answers that are only rough estimates
+    asked: bool[6];
+    list: TuiListState;
+    writer: TuiTypewriter;
+    speaking: int;          // the question being answered, -1 none
+    history: Vec<int>;      // questions asked, oldest first
+    transcript: TuiScrollState;
+    focus: Focus;
+    load: f64;
+    load_shown: f64;
+    signal: f64[40];
+    next_sample_ms: u64;
+    seed: u32;
+    toast: TuiToast;
+}
+
+impl Chat {
+    fn random(self) -> f64 {
+        self.seed = self.seed * 1664525 + 1013904223;
+        return (f64)((self.seed >> 8) & 0xffff) / 65535.0;
+    }
+
+    fn rows(self) -> Vec<TuiRow> {
+        let rows = Vec<TuiRow>::new();
+        rows.push(TuiRow::header("ASK"));
+        for i in 0..QUESTION_COUNT {
+            if !self.asked[i] { rows.push(TuiRow::item(self.questions[i], i)); }
+        }
+        rows.push(TuiRow::header("ALREADY ASKED"));
+        for i in 0..QUESTION_COUNT {
+            if self.asked[i] { rows.push(TuiRow::item(self.questions[i], i).dimmed()); }
+        }
+        return rows;
+    }
+
+    // A signal sample every so often; noisier while the computer is busy.
+    fn sample(self, frame: TuiFrame*) {
+        while frame.now_ms >= self.next_sample_ms {
+            for i in 0..(SIGNAL - 1) { self.signal[i] = self.signal[i + 1]; }
+            self.signal[SIGNAL - 1] = 40.0 + self.load * 40.0 + self.random() * (10.0 + self.load * 50.0);
+            self.next_sample_ms += 250;
+        }
+        frame.wake_in((int)(self.next_sample_ms - frame.now_ms));
+        let gap = self.load - self.load_shown;
+        self.load_shown += gap * 0.15;
+        if gap > 0.003 || gap < -0.003 { frame.wake_in(16); }
+    }
+
+    fn draw_ship(self, frame: TuiFrame*, area: TuiRect) {
+        let background = TuiColor::rgb(0x0f1226);
+        frame.screen.fill(area, ' ', TuiStyle::plain().with_background(background));
+        let top = area.y + 1;
+        // The stars twinkle: every so often each one swaps its glyph.
+        let phase = (int)(frame.now_ms / 600);
+        frame.wake_in((int)(600 - frame.now_ms % 600));
+        let x0 = area.x + (area.width - ART_WIDTH) / 2;
+        for i in 0..ART_LINES {
+            let t = (f64)i / (f64)(ART_LINES - 1);
+            let color = TuiColor::gradient3(TuiColor::rgb(0x4cc9f0), TuiColor::rgb(0x9b5de5), TuiColor::rgb(0xf15bb5), t);
+            let line = ART[i];
+            let length = (int)strlen(line);
+            for c in 0..length {
+                let ch = (rune)line[c];
+                if ch == ' ' { continue; }
+                let style = TuiStyle::plain().with_background(background).with_foreground(color);
+                // Stars: '*' and '+' bright ones, '`' faint ones drawn as dots.
+                if ch == '*' || ch == '+' || ch == '`' {
+                    let twinkle = (c * 7 + i * 3 + phase) % 5 == 0;
+                    style = style.with_foreground(TuiColor::rgb(if twinkle { 0xffffff } else { 0x5c677d }));
+                    if twinkle { ch = '*'; } else if ch == '`' { ch = '.'; }
+                }
+                if ch == '=' { style = style.with_foreground(TuiColor::rgb(0xffd166)); }
+                frame.screen.put(x0 + c, top + i, ch, style);
+            }
+        }
+        let plate_y = top + ART_LINES + 1;
+        let plate = TuiRect::new(area.x + 2, plate_y, area.width - 4, 1);
+        TuiDraw::gradient_fill(frame, plate, TuiColor::rgb(0x4361ee), TuiColor::rgb(0xf15bb5));
+        let white = TuiStyle::plain().with_foreground(TuiColor::rgb(0xffffff)).with(TUI_BOLD);
+        frame.screen.text(plate.x + 1, plate_y, "ORBIT-7", white);
+        frame.screen.text(plate.x + 9, plate_y, "· ship's computer", TuiStyle::plain().with_foreground(TuiColor::rgb(0xe0e7ff)));
+
+        let label = TuiStyle::plain().with_background(background).with_foreground(TuiColor::rgb(0x8d99ae));
+        frame.screen.text(area.x + 2, plate_y + 2, "LOAD", label);
+        TuiMeter::gradient_bar(frame, TuiRect::new(area.x + 10, plate_y + 2, area.width - 12, 1), self.load_shown,
+                               TuiColor::rgb(0x4cc9f0), TuiColor::rgb(0xf15bb5), TuiColor::rgb(0x23264a));
+        frame.screen.text(area.x + 2, plate_y + 4, "SIGNAL", label);
+        let strength = frame.keep(f"{(int)self.signal[SIGNAL - 1]} dB");
+        let color = TuiColor::gradient3(TuiColor::rgb(0x06d6a0), TuiColor::rgb(0xffd166), TuiColor::rgb(0xf15bb5), self.load_shown);
+        TuiDraw::text_right(frame, TuiRect::new(area.x, plate_y + 4, area.width - 2, 1), plate_y + 4, strength,
+                            TuiStyle::plain().with_background(background).with_foreground(color).with(TUI_BOLD));
+        TuiMeter::sparkline(frame, TuiRect::new(area.x + 2, plate_y + 5, area.width - 4, 1), self.signal, SIGNAL,
+                            TuiColor::rgb(0x3a0ca3), TuiColor::rgb(0x4cc9f0));
+    }
+
+    // The whole conversation, built from the history every frame. Older
+    // exchanges fade; the answer being given types itself at the bottom.
+    fn entries(self, frame: TuiFrame*) -> Vec<TuiTranscriptEntry> {
+        let entries = Vec<TuiTranscriptEntry>::new();
+        let count = (int)self.history.length();
+        for i in 0..count {
+            let q = self.history.get((usize)i);
+            let latest = i == count - 1;
+            let age = (f64)(count - 1 - i) / 4.0;
+            let you = TuiStyle::plain().with_foreground(TuiColor::rgb(0xffd166)).with(TUI_BOLD);
+            let question_style = TuiStyle::plain().with_foreground(TuiColor::blend(TuiColor::rgb(0xfff3c4), TuiColor::rgb(0x6c757d), age));
+            entries.push(TuiTranscriptEntry::new("YOU", self.questions[q], you, question_style));
+
+            let computer = TuiStyle::plain().with_foreground(TuiColor::rgb(0x4cc9f0)).with(TUI_BOLD);
+            let speaker: char* = "ORBIT-7";
+            let answer_style = TuiStyle::plain().with_foreground(TuiColor::blend(TuiColor::rgb(0xffffff), TuiColor::rgb(0x6c757d), age));
+            if self.estimate[q] {
+                speaker = "ORBIT-7 ~";
+                computer = TuiStyle::plain().with_foreground(TuiColor::rgb(0xf15bb5)).with(TUI_BOLD);
+                answer_style = TuiStyle::plain().with_foreground(TuiColor::blend(TuiColor::rgb(0xffc8e8), TuiColor::rgb(0x8a5a76), age)).with(TUI_ITALIC);
+            }
+            let answer = TuiTranscriptEntry::new(speaker, self.answers[q], computer, answer_style);
+            if latest && q == self.speaking {
+                answer = answer.typing_to(self.writer.visible_bytes(frame, self.answers[q]));
+            }
+            entries.push(answer);
+        }
+        return entries;
+    }
+
+    fn draw_conversation(self, frame: TuiFrame*, area: TuiRect) {
+        if self.history.is_empty() {
+            frame.screen.text_in(area, area.x, area.y, "Pick a question below.",
+                                 TuiStyle::plain().with_foreground(TuiColor::rgb(0x8d99ae)).with(TUI_ITALIC));
+            return;
+        }
+        let entries = self.entries(frame);
+        TuiTranscript::draw(frame, area, &entries, SPEAKER_WIDTH, &self.transcript, TuiColor::rgb(0x4cc9f0));
+    }
+
+    fn ask(self, frame: TuiFrame*, question: int) {
+        self.speaking = question;
+        self.asked[question] = true;
+        self.history.push(question);
+        self.transcript.scroll_to_end();
+        self.load += self.load_change[question];
+        if self.load > 1.0 { self.load = 1.0; }
+        self.writer.start(frame);
+        if self.estimate[question] {
+            frame.theme.toast = TuiStyle::plain().with_background(TuiColor::rgb(0xf15bb5)).with_foreground(TuiColor::rgb(0xffffff)).with(TUI_BOLD);
+            self.toast.show(frame, " ~ a rough estimate: check it on the star chart ", 3500);
+        }
+    }
+
+    fn draw_footer(self, frame: TuiFrame*, area: TuiRect) {
+        let cap = TuiColor::rgb(0x3d405b);
+        let text = TuiColor::rgb(0x8d99ae);
+        let x = area.x + 1;
+        let arrows: char* = "question";
+        if self.focus == Focus::History { arrows = "scroll log"; }
+        x += TuiDraw::key_hint(frame, x, area.y, "↑↓", arrows, cap, text);
+        let enter: char* = "ask";
+        if !self.writer.is_done() { enter = "skip"; }
+        x += TuiDraw::key_hint(frame, x, area.y, "Enter", enter, TuiColor::rgb(0x4cc9f0), text);
+        x += TuiDraw::key_hint(frame, x, area.y, "PgUp PgDn", "log", cap, text);
+        x += TuiDraw::key_hint(frame, x, area.y, "Tab", if self.focus == Focus::History { "questions" } else { "log" }, TuiColor::rgb(0xffd166), text);
+        TuiDraw::key_hint(frame, x, area.y, "q", "quit", cap, text);
+    }
+}
+
+impl TuiApp for Chat {
+    fn key(self, frame: TuiFrame*, key: TuiKey) {
+        if key == TuiKey::Char('q') {
+            frame.quit();
+            return;
+        }
+        if key == TuiKey::Tab {
+            self.focus = if self.focus == Focus::Questions { Focus::History } else { Focus::Questions };
+            return;
+        }
+        if key == TuiKey::PageUp || key == TuiKey::PageDown {
+            self.transcript.handle(key);
+            return;
+        }
+        if !self.writer.is_done() {
+            if key == TuiKey::Enter || key == TuiKey::Char(' ') { self.writer.finish(); }
+            return;
+        }
+        if self.focus == Focus::History {
+            self.transcript.handle(key);
+            return;
+        }
+        let rows = self.rows();
+        if self.list.handle(&rows, key) { return; }
+        if key == TuiKey::Enter {
+            let row = self.list.selected_row(&rows);
+            if row.is_none() { return; }
+            let picked = row.unwrap();
+            if picked.kind == TuiRowKind::Dimmed {
+                frame.theme.toast = TuiStyle::plain().with_background(TuiColor::rgb(0xffd166)).with_foreground(TuiColor::rgb(0x101010));
+                self.toast.show(frame, "You already asked that.", 1500);
+                return;
+            }
+            self.ask(frame, picked.value);
+        }
+    }
+
+    fn view(self, frame: TuiFrame*) {
+        self.sample(frame);
+        let screen_area = frame.area();
+        frame.screen.fill(screen_area, ' ', TuiStyle::plain().with_background(TuiColor::rgb(0x0b0b16)));
+        let (footer, body) = screen_area.take_bottom(1);
+        let (ship, right) = body.take_left(34);
+        self.draw_ship(frame, ship);
+        let (questions_area, talk_area) = right.take_bottom(QUESTION_COUNT + 4);
+        let history_focused = self.focus == Focus::History;
+        let border = TuiColor::rgb(if history_focused { 0x4cc9f0 } else { 0x3d405b });
+        frame.theme.title = TuiStyle::plain().with_foreground(TuiColor::rgb(if history_focused { 0x4cc9f0 } else { 0x8d99ae })).with(TUI_BOLD);
+        let title = frame.keep(f" BRIDGE · {(int)self.history.length()} of {QUESTION_COUNT} asked ");
+        let talk = TuiDraw::box(frame, talk_area.inset_xy(1, 0), title, TuiStyle::plain().with_foreground(border));
+        self.draw_conversation(frame, talk.inset_xy(1, 1));
+        let rows = self.rows();
+        frame.theme.selected = TuiStyle::plain().with_background(TuiColor::rgb(0x4cc9f0)).with_foreground(TuiColor::rgb(0x101010)).with(TUI_BOLD);
+        frame.theme.header = TuiStyle::plain().with_foreground(TuiColor::rgb(0xffd166)).with(TUI_BOLD);
+        TuiList::draw(frame, questions_area.inset_xy(2, 0), &rows, &self.list,
+                      self.writer.is_done() && self.focus == Focus::Questions);
+        self.draw_footer(frame, footer);
+        self.toast.draw(frame, TuiRect::new(talk_area.x, talk_area.bottom() - 1, talk_area.width - 3, 1));
+    }
+}
+
+fn main() {
+    let chat = Chat {
+        questions: [
+            "Where are we right now?",
+            "How long until we reach Mars?",
+            "Is the coffee machine working?",
+            "What is that bright dot to port?",
+            "How much fuel do we have left?",
+            "Can we see Earth from here?",
+        ],
+        answers: [
+            "Between the orbits of Earth and Mars, a little above the plane of the planets, falling outward at twenty-four kilometres per second.",
+            "Eighty-one days, give or take a week. The burn at the halfway point decides which.",
+            "It is. It is also the only system aboard that has never once asked for maintenance. I find that suspicious.",
+            "Jupiter. It is six hundred million kilometres away and still the brightest thing out there after the Sun.",
+            "Sixty-two percent. Enough for the transfer and one correction, if nobody insists on sightseeing.",
+            "Yes: the blue dot just above the Sun's glare. Everyone you have ever met is on it, except the crew.",
+        ],
+        load_change: [0.08, 0.2, 0.05, 0.12, 0.25, 0.15],
+        estimate: [false, true, false, false, true, false],
+        asked: [false, false, false, false, false, false],
+        list: TuiListState::new(),
+        writer: TuiTypewriter::new(32),
+        speaking: -1,
+        history: Vec<int>::new(),
+        transcript: TuiScrollState::following(),
+        focus: Focus::Questions,
+        load: 0.12,
+        load_shown: 0.0,
+        signal: [52.0, 55.0, 49.0, 58.0, 54.0, 47.0, 51.0, 60.0, 53.0, 50.0,
+                 52.0, 55.0, 49.0, 58.0, 54.0, 47.0, 51.0, 60.0, 53.0, 50.0,
+                 52.0, 55.0, 49.0, 58.0, 54.0, 47.0, 51.0, 60.0, 53.0, 50.0,
+                 52.0, 55.0, 49.0, 58.0, 54.0, 47.0, 51.0, 60.0, 53.0, 50.0],
+        next_sample_ms: 0,
+        seed: 7,
+        toast: TuiToast::new(),
+    };
+    if !Tui::run(&chat) { println("chat needs an interactive terminal."); }
+}

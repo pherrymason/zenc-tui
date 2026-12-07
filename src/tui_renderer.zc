@@ -1,0 +1,260 @@
+// From a TuiScreen to the bytes that show it in the terminal.
+//
+// Keeps the previous frame's screen and, on each frame, writes only the
+// rows that changed, and of each one only the span between the first and the
+// last changed cell. Everything goes inside synchronized output so that the
+// terminal never shows a half-drawn frame. The style is written only when
+// it differs from the previous cell.
+
+import "std/vec.zc"
+import "std/utf8.zc"
+import "std/env.zc"
+import "./tui_cells.zc"
+import "./tui_terminal.zc"
+
+enum TuiColorDepth { Monochrome, Basic16, Palette256, TrueColor }
+
+impl TuiColorDepth {
+    // NO_COLOR removes the colors; COLORTERM=truecolor|24bit enables all of them;
+    // otherwise 256 (any terminal today supports it).
+    fn detect() -> TuiColorDepth {
+        if Env::get("NO_COLOR").is_some() { return TuiColorDepth::Monochrome; }
+        let colorterm = Env::get("COLORTERM");
+        if colorterm.is_some() {
+            let value = colorterm.unwrap();
+            if strcmp(value, "truecolor") == 0 || strcmp(value, "24bit") == 0 {
+                return TuiColorDepth::TrueColor;
+            }
+        }
+        return TuiColorDepth::Palette256;
+    }
+}
+
+// Bytes of a frame: emptied and reused on each frame.
+struct TuiOutput {
+    bytes: Vec<char>;
+}
+
+impl TuiOutput {
+    fn new() -> TuiOutput { return TuiOutput { bytes: Vec<char>::new() }; }
+    fn clear(self) { self.bytes.clear(); }
+    fn length(self) -> usize { return self.bytes.len; }
+    fn data(self) -> char* { return self.bytes.data; }
+
+    fn append(self, text: char*) {
+        let i: usize = 0;
+        while text[i] != 0 {
+            self.bytes.push(text[i]);
+            i += 1;
+        }
+    }
+
+    fn append_number(self, n: int) {
+        let buffer: char[16];
+        snprintf(buffer, 16, "%d", n);
+        self.append(buffer);
+    }
+
+    fn append_rune(self, r: rune) {
+        let buffer: char[5];
+        let n = Utf8::encode(r, buffer);
+        for i in 0..n { self.bytes.push(buffer[i]); }
+    }
+
+    // A copy ended with NUL, for tests.
+    fn to_string(self) -> String {
+        let out = String::new("");
+        for i in 0..self.bytes.len {
+            let one: char[2] = [self.bytes.get(i), 0];
+            out.append_c(one);
+        }
+        return out;
+    }
+}
+
+struct TuiRenderer {
+    previous: TuiScreen;
+    output: TuiOutput;
+    depth: TuiColorDepth;
+    redraw_all: bool;      // the next frame is written in full
+    style: TuiStyle;       // the style active in the terminal
+    cursor_x: int;         // where the cursor is (-1: unknown)
+    cursor_y: int;
+}
+
+impl TuiRenderer {
+    fn new(depth: TuiColorDepth) -> TuiRenderer {
+        return TuiRenderer {
+            previous: TuiScreen::new(0, 0),
+            output: TuiOutput::new(),
+            depth: depth,
+            redraw_all: true,
+            style: TuiStyle::plain(),
+            cursor_x: -1,
+            cursor_y: -1,
+        };
+    }
+
+    // After a size change or if the terminal has been dirtied.
+    fn invalidate(self) { self.redraw_all = true; }
+
+    // The bytes that bring the terminal from the previous screen to `next`.
+    // Empty if nothing changed. Valid until the next call.
+    fn render(self, next: TuiScreen*) -> TuiOutput* {
+        self.output.clear();
+        let all = self.redraw_all || self.previous.width != next.width
+                  || self.previous.height != next.height;
+        let started = false;
+        if all {
+            self.output.append(TUI_BEGIN_SYNCHRONIZED);
+            self.output.append(TUI_RESET_STYLE);
+            self.output.append(TUI_CLEAR_SCREEN);
+            self.style = TuiStyle::plain();
+            self.cursor_x = -1;
+            started = true;
+        }
+        for y in 0..next.height {
+            let first = -1;
+            let last = -1;
+            for x in 0..next.width {
+                if all || next.cell(x, y) != self.previous.cell(x, y) {
+                    if first < 0 { first = x; }
+                    last = x;
+                }
+            }
+            if first < 0 { continue; }
+            if !started {
+                self.output.append(TUI_BEGIN_SYNCHRONIZED);
+                started = true;
+            }
+            // A span does not start in the right half of a wide character.
+            if first > 0 && next.cell(first, y).is_continuation() { first -= 1; }
+            self.write_span(next, y, first, last);
+        }
+        if started {
+            self.output.append(TUI_RESET_STYLE);
+            self.style = TuiStyle::plain();
+            self.output.append(TUI_END_SYNCHRONIZED);
+        }
+        self.remember(next);
+        self.redraw_all = false;
+        return &self.output;
+    }
+
+    fn write_span(self, next: TuiScreen*, y: int, first: int, last: int) {
+        if self.cursor_x != first || self.cursor_y != y { self.move_to(first, y); }
+        for x in first..(last + 1) {
+            let cell = next.cell(x, y);
+            if cell.is_continuation() { continue; }
+            if cell.style != self.style { self.write_style(cell.style); }
+            self.output.append_rune(cell.ch);
+            self.cursor_x += TuiText::rune_width(cell.ch);
+        }
+    }
+
+    fn move_to(self, x: int, y: int) {
+        self.output.append("\x1b[");
+        self.output.append_number(y + 1);
+        self.output.append(";");
+        self.output.append_number(x + 1);
+        self.output.append("H");
+        self.cursor_x = x;
+        self.cursor_y = y;
+    }
+
+    // Full SGR: it resets and sets the whole style. More bytes than
+    // writing only the difference, but there are no intermediate states to track.
+    fn write_style(self, style: TuiStyle) {
+        self.output.append("\x1b[0");
+        if style.has(TUI_BOLD) { self.output.append(";1"); }
+        if style.has(TUI_DIM) { self.output.append(";2"); }
+        if style.has(TUI_ITALIC) { self.output.append(";3"); }
+        if style.has(TUI_UNDERLINE) { self.output.append(";4"); }
+        if style.has(TUI_REVERSE) { self.output.append(";7"); }
+        if style.has(TUI_STRIKE) { self.output.append(";9"); }
+        self.write_color(style.foreground, 30, 90, 38);
+        self.write_color(style.background, 40, 100, 48);
+        self.output.append("m");
+        self.style = style;
+    }
+
+    // `base` and `bright` are the first code of the 8 basic and of the 8
+    // bright colors; `extended` is 38 (text) or 48 (background).
+    fn write_color(self, color: TuiColor, base: int, bright: int, extended: int) {
+        let kind = color.kind();
+        if kind == TUI_COLOR_DEFAULT_KIND || self.depth == TuiColorDepth::Monochrome { return; }
+        let index = -1;
+        if kind == TUI_COLOR_RGB_KIND {
+            let hex = color.payload();
+            if self.depth == TuiColorDepth::TrueColor {
+                self.output.append(";");
+                self.output.append_number(extended);
+                self.output.append(";2;");
+                self.output.append_number((int)((hex >> 16) & 0xff));
+                self.output.append(";");
+                self.output.append_number((int)((hex >> 8) & 0xff));
+                self.output.append(";");
+                self.output.append_number((int)(hex & 0xff));
+                return;
+            }
+            index = TuiRenderer::rgb_to_palette(hex);
+        } else {
+            index = (int)color.payload();
+        }
+        if self.depth == TuiColorDepth::Basic16 && index >= 16 {
+            index = TuiRenderer::palette_to_basic(index);
+        }
+        self.output.append(";");
+        if index < 8 {
+            self.output.append_number(base + index);
+        } else if index < 16 {
+            self.output.append_number(bright + index - 8);
+        } else {
+            self.output.append_number(extended);
+            self.output.append(";5;");
+            self.output.append_number(index);
+        }
+    }
+
+    // 0xrrggbb to the 6x6x6 cube of the 256 palette (or to the gray ramp).
+    fn rgb_to_palette(hex: u32) -> int {
+        let r = (int)((hex >> 16) & 0xff);
+        let g = (int)((hex >> 8) & 0xff);
+        let b = (int)(hex & 0xff);
+        if r == g && g == b {
+            if r < 8 { return 16; }
+            if r > 248 { return 231; }
+            return 232 + (r - 8) * 24 / 247;
+        }
+        return 16 + 36 * (r * 5 / 255) + 6 * (g * 5 / 255) + (b * 5 / 255);
+    }
+
+    // From the 256 palette to the nearest basic color: by luminance for the
+    // grays, by the dominant channel in the cube.
+    fn palette_to_basic(index: int) -> int {
+        if index >= 232 {
+            let level = index - 232;
+            if level < 6 { return 0; }
+            if level < 12 { return 8; }
+            if level < 18 { return 7; }
+            return 15;
+        }
+        let cube = index - 16;
+        let r = cube / 36;
+        let g = (cube / 6) % 6;
+        let b = cube % 6;
+        let basic = 0;
+        if r >= 3 { basic = basic | 1; }
+        if g >= 3 { basic = basic | 2; }
+        if b >= 3 { basic = basic | 4; }
+        if r >= 5 || g >= 5 || b >= 5 { basic += 8; }
+        return basic;
+    }
+
+    fn remember(self, next: TuiScreen*) {
+        if self.previous.width != next.width || self.previous.height != next.height {
+            self.previous.resize(next.width, next.height);
+        }
+        for i in 0..next.cells.length() { self.previous.cells.set(i, next.cells.get(i)); }
+    }
+}

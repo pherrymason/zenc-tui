@@ -1,0 +1,184 @@
+// Every widget together: tabs, a list with detail, a side panel, a long text
+// that scrolls, a dialog with buttons and a toast.
+//
+//   zc run -w examples/notebook.zc -o build/notebook
+//
+// Left/Right change tab, Up/Down move, Enter opens, d deletes a note (asks
+// first), q quits.
+
+import "std/io.zc"
+import "../src/tui.zc"
+
+def NOTE_COUNT = 6;
+def TAB_NOTES = 0;
+def TAB_JOURNAL = 1;
+def TAB_ABOUT = 2;
+def SIDE_PANEL_WIDTH = 24;
+
+let JOURNAL: const char* = "Monday. The library draws every frame from the state: there is no widget tree to keep in sync.\n\nTuesday. The renderer compares the new screen with the previous one and writes only the cells that changed, inside synchronized output, so a frame never shows half drawn.\n\nWednesday. A list takes its rows every frame. Each row carries the value it stands for, so the key handler and the view cannot disagree.\n\nThursday. Labels built with f-strings go to the frame arena, because every f-string writes into its own static buffer.\n\nFriday. Tests draw the app without a terminal and compare the screen as text.";
+
+let ABOUT: const char* = "notebook: a demo of the Zen C TUI library.\n\nThe side panel is a plain filled rectangle. The dialog goes over everything because it is drawn last.";
+
+enum Modal { None, Reading, ConfirmDelete }
+
+struct Notebook {
+    titles: char*[6];
+    bodies: char*[6];
+    deleted: bool[6];
+    tabs: TuiTabsState;
+    notes: TuiListDetailState;
+    journal: TuiScrollState;
+    about: TuiScrollState;
+    modal: Modal;
+    dialog: TuiDialogState;
+    open_note: int;
+    toast: TuiToast;
+}
+
+impl Notebook {
+    fn rows(self) -> Vec<TuiRow> {
+        let rows = Vec<TuiRow>::new();
+        rows.push(TuiRow::header("NOTES"));
+        for i in 0..NOTE_COUNT {
+            if !self.deleted[i] { rows.push(TuiRow::item(self.titles[i], i).with_detail(self.bodies[i])); }
+        }
+        rows.push(TuiRow::header("DELETED"));
+        for i in 0..NOTE_COUNT {
+            if self.deleted[i] { rows.push(TuiRow::item(self.titles[i], i).dimmed().struck_out()); }
+        }
+        return rows;
+    }
+
+    fn remaining(self) -> int {
+        let n = 0;
+        for i in 0..NOTE_COUNT { if !self.deleted[i] { n += 1; } }
+        return n;
+    }
+
+    fn key_modal(self, frame: TuiFrame*, key: TuiKey) {
+        let buttons = if self.modal == Modal::ConfirmDelete { 2 } else { 0 };
+        let result = self.dialog.handle(key, buttons);
+        match result {
+            TuiDialogResult::Pending => {},
+            TuiDialogResult::Closed => { self.modal = Modal::None; },
+            TuiDialogResult::Chosen(button) => {
+                if button == 0 {
+                    self.deleted[self.open_note] = true;
+                    self.toast.show(frame, f"Deleted \"{self.titles[self.open_note]}\"", 2000);
+                }
+                self.modal = Modal::None;
+            },
+        }
+    }
+
+    fn key_notes(self, frame: TuiFrame*, key: TuiKey) {
+        let rows = self.rows();
+        if self.notes.handle(&rows, key) { return; }
+        let note = self.notes.list.selected_value_or(&rows, -1);
+        if note < 0 { return; }
+        match key {
+            TuiKey::Enter => {
+                self.open_note = note;
+                self.modal = Modal::Reading;
+            },
+            TuiKey::Char(c) => {
+                if c == 'd' && !self.deleted[note] {
+                    self.open_note = note;
+                    self.modal = Modal::ConfirmDelete;
+                } else if c == 'd' {
+                    self.deleted[note] = false;
+                    self.toast.show(frame, "Restored", 1500);
+                }
+            },
+            _ => {},
+        }
+    }
+
+    fn draw_side_panel(self, frame: TuiFrame*, area: TuiRect) {
+        let panel = frame.theme.panel;
+        frame.screen.fill(area, ' ', panel);
+        let inner = area.inset_xy(2, 1);
+        frame.screen.text_in(inner, inner.x, inner.y, "STATUS", panel.with(TUI_BOLD));
+        frame.screen.text_in(inner, inner.x, inner.y + 2, frame.keep(f"Notes   {self.remaining()}"), panel);
+        frame.screen.text_in(inner, inner.x, inner.y + 3, frame.keep(f"Deleted {NOTE_COUNT - self.remaining()}"), panel);
+        frame.screen.text_in(inner, inner.x, inner.y + 4, frame.keep(f"Time    {frame.now_ms / 1000}s"), panel);
+        frame.wake_in(1000);
+    }
+}
+
+impl TuiApp for Notebook {
+    fn key(self, frame: TuiFrame*, key: TuiKey) {
+        if self.modal != Modal::None {
+            self.key_modal(frame, key);
+            return;
+        }
+        if key == TuiKey::Char('q') {
+            frame.quit();
+            return;
+        }
+        if self.tabs.handle(key, 3) { return; }
+        if self.tabs.selected == TAB_NOTES {
+            self.key_notes(frame, key);
+        } else if self.tabs.selected == TAB_JOURNAL {
+            self.journal.handle(key);
+        } else {
+            self.about.handle(key);
+        }
+    }
+
+    fn view(self, frame: TuiFrame*) {
+        let (tab_row, rest) = frame.area().take_top(2);
+        let (footer, middle) = rest.take_bottom(1);
+        let (side, main_area) = middle.take_right(SIDE_PANEL_WIDTH);
+        let labels: char*[3] = ["NOTES", "JOURNAL", "ABOUT"];
+        TuiTabs::draw(frame, tab_row, labels, 3, &self.tabs);
+        TuiDraw::separator(frame, tab_row.row(1), frame.theme.muted);
+
+        let content = main_area.inset_xy(1, 1);
+        if self.tabs.selected == TAB_NOTES {
+            let rows = self.rows();
+            let selected = self.notes.list.selected_row(&rows);
+            let title = if selected.is_some() { selected.unwrap().label } else { (char*)"" };
+            TuiListDetail::draw(frame, content, &rows, 22, title, &self.notes);
+        } else if self.tabs.selected == TAB_JOURNAL {
+            TuiTextView::draw(frame, content, JOURNAL, frame.theme.text, &self.journal);
+        } else {
+            TuiTextView::draw(frame, content, ABOUT, frame.theme.text, &self.about);
+        }
+        self.draw_side_panel(frame, side);
+        frame.screen.text(1, footer.y, "←/→ tab  ↑/↓ move  Enter open  d delete  q quit", frame.theme.muted);
+
+        if self.modal == Modal::Reading {
+            TuiDialog::draw(frame, self.titles[self.open_note], self.bodies[self.open_note], NULL, 0, &self.dialog);
+        } else if self.modal == Modal::ConfirmDelete {
+            let buttons: char*[2] = ["Delete", "Keep"];
+            TuiDialog::draw(frame, "Delete note", frame.keep(f"Delete \"{self.titles[self.open_note]}\"? Use d again on a deleted note to restore it."),
+                            buttons, 2, &self.dialog);
+        }
+        self.toast.draw(frame, frame.area());
+    }
+}
+
+fn main() {
+    let notebook = Notebook {
+        titles: ["Groceries", "Ideas for the weekend", "Book list", "Bike repair", "日本語のメモ", "Passwords? No."],
+        bodies: [
+            "Milk, eggs, bread, coffee. Tomatoes if they look good. Something for dinner on Friday.",
+            "Walk to the old mill and back along the river. Try the bakery that opened near the station. Fix the shelf in the hall, finally. Call the neighbours about the garden party and ask what to bring. If it rains: board games and soup.",
+            "Three novels and one about the history of maps.",
+            "The rear brake squeaks. New chain, check the tyre pressure, oil the gears.",
+            "ワイドな文字も二つのセルを使います。",
+            "Never write them in a notebook.",
+        ],
+        deleted: [false, false, false, false, false, false],
+        tabs: TuiTabsState::new(),
+        notes: TuiListDetailState::new(),
+        journal: TuiScrollState::new(),
+        about: TuiScrollState::new(),
+        modal: Modal::None,
+        dialog: TuiDialogState::new(),
+        open_note: 0,
+        toast: TuiToast::new(),
+    };
+    if !Tui::run(&notebook) { println("notebook needs an interactive terminal."); }
+}

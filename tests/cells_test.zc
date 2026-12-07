@@ -1,0 +1,84 @@
+import "../src/tui_cells.zc"
+
+test "rectangles" {
+    let r = TuiRect::new(0, 0, 10, 5);
+    let (top, rest) = r.take_top(1);
+    assert(top == TuiRect::new(0, 0, 10, 1), "top");
+    assert(rest == TuiRect::new(0, 1, 10, 4), "rest");
+    let (side, main) = r.take_right(3);
+    assert(side == TuiRect::new(7, 0, 3, 5), "right");
+    assert(main == TuiRect::new(0, 0, 7, 5), "left");
+    assert(r.inset(1) == TuiRect::new(1, 1, 8, 3), "inset");
+    assert(r.center(4, 1) == TuiRect::new(3, 2, 4, 1), "center");
+    assert(r.take_top(9).0.height == 5, "gets clipped");
+    assert(r.inset(4).is_empty(), "no height");
+}
+
+test "text clipped to an area" {
+    let screen = TuiScreen::new(6, 2);
+    let used = screen.text_in(TuiRect::new(1, 0, 3, 1), 1, 0, "abcdef", TuiStyle::plain());
+    assert(used == 3, "three cells");
+    let text = screen.to_text();
+    assert(text.eq_str(" abc  \n      \n"), "clipped");
+}
+
+test "a wide character takes two cells" {
+    let screen = TuiScreen::new(4, 1);
+    screen.text(0, 0, "中a", TuiStyle::plain());
+    assert(screen.cell(0, 0).ch == 0x4E2D, "head");
+    assert(screen.cell(1, 0).is_continuation(), "continuation");
+    assert(screen.cell(2, 0).ch == 'a', "behind");
+    let text = screen.to_text();
+    assert(text.eq_str("中a \n"), "text");
+}
+
+test "overwriting half a wide letter leaves the other half blank" {
+    let screen = TuiScreen::new(4, 1);
+    screen.text(0, 0, "中", TuiStyle::plain());
+    screen.put(1, 0, 'x', TuiStyle::plain());
+    assert(screen.cell(0, 0).ch == ' ', "head erased");
+    assert(screen.cell(1, 0).ch == 'x', "x");
+
+    screen.text(2, 0, "中", TuiStyle::plain());
+    screen.put(2, 0, 'y', TuiStyle::plain());
+    assert(screen.cell(3, 0).ch == ' ', "continuation erased");
+}
+
+test "a wide character does not fit in the last column" {
+    let screen = TuiScreen::new(3, 1);
+    let used = screen.text(2, 0, "中", TuiStyle::plain());
+    assert(used == 0, "not drawn");
+    screen.put(2, 0, 0x4E2D, TuiStyle::plain());
+    assert(screen.cell(2, 0).ch == ' ', "put replaces it with a space");
+}
+
+test "styles" {
+    let style = TuiStyle::plain().with_foreground(TuiColor::red()).with(TUI_BOLD);
+    assert(style.has(TUI_BOLD) && !style.has(TUI_DIM), "bold");
+    assert(style.foreground == TuiColor::indexed(1), "red");
+    let screen = TuiScreen::new(3, 1);
+    screen.text(0, 0, "abc", TuiStyle::plain());
+    screen.restyle(TuiRect::new(1, 0, 1, 1), style);
+    assert(screen.cell(1, 0).style == style && screen.cell(1, 0).ch == 'b', "restyle");
+    assert(screen.cell(0, 0).style == TuiStyle::plain(), "the rest unchanged");
+}
+
+test "row as text without trailing spaces" {
+    let screen = TuiScreen::new(8, 1);
+    screen.text(1, 0, "a b", TuiStyle::plain());
+    let row = screen.row_text(0);
+    assert(row.eq_str(" a b"), "row");
+}
+
+test "text without a background keeps the one on screen" {
+    let screen = TuiScreen::new(4, 1);
+    let panel = TuiColor::rgb(0x202020);
+    screen.fill(screen.area(), ' ', TuiStyle::plain().with_background(panel));
+    screen.text(0, 0, "ab", TuiStyle::plain().with_foreground(TuiColor::red()));
+    assert(screen.cell(0, 0).style.background == panel, "the panel shows behind the text");
+    assert(screen.cell(0, 0).style.foreground == TuiColor::red(), "with the text's own color");
+    screen.text(2, 0, "c", TuiStyle::plain().with_background(TuiColor::blue()));
+    assert(screen.cell(2, 0).style.background == TuiColor::blue(), "a background of its own wins");
+    screen.clear();
+    assert(screen.cell(0, 0).style.background.is_default(), "clear resets it");
+}

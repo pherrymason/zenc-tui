@@ -1,0 +1,59 @@
+import "std/io.zc"
+import "../src/tui_app.zc"
+
+struct Counter {
+    count: int;
+    labels: Vec<char*>;
+}
+
+impl TuiApp for Counter {
+    fn key(self, frame: TuiFrame*, key: TuiKey) {
+        match key {
+            TuiKey::Up => { self.count += 1; },
+            TuiKey::Down => { self.count -= 1; },
+            TuiKey::Char(c) => { if c == 'q' { frame.quit(); } },
+            _ => {},
+        }
+    }
+
+    fn view(self, frame: TuiFrame*) {
+        // Two labels built at the same place in the code: without keep() they would overwrite each other.
+        self.labels.clear();
+        for i in 0..2 { self.labels.push(frame.keep(f"n{self.count + i}")); }
+        frame.screen.text(0, 0, self.labels.get(0), TuiStyle::plain());
+        frame.screen.text(4, 0, self.labels.get(1), TuiStyle::plain());
+        frame.wake_in(500);
+        frame.wake_in(100);
+    }
+}
+
+test "keys, drawing and exit without a terminal" {
+    let counter = Counter { count: 0, labels: Vec<char*>::new() };
+    let harness = TuiHarness::new(8, 1);
+    harness.press(&counter, TuiKey::Up);
+    harness.press(&counter, TuiKey::Up);
+    harness.press(&counter, TuiKey::Down);
+    let row = harness.draw_row(&counter, 0);
+    println(row.c_str());
+    assert(row.eq_str("n1  n2"), "two different labels");
+    assert(!harness.frame.quit_requested, "still running");
+    harness.type_text(&counter, "q");
+    assert(harness.frame.quit_requested, "q quits");
+}
+
+test "wake_in keeps the nearest and forgets it at the end of the frame" {
+    let counter = Counter { count: 0, labels: Vec<char*>::new() };
+    let harness = TuiHarness::new(8, 1);
+    harness.frame.screen.clear();
+    counter.view(&harness.frame);
+    assert(harness.frame.wake_in_ms == 100, "the nearest");
+    harness.frame.end();
+    assert(harness.frame.wake_in_ms == -1, "forgotten");
+}
+
+test "the harness clock advances" {
+    let harness = TuiHarness::new(1, 1);
+    harness.advance(250);
+    harness.advance(250);
+    assert(harness.frame.now_ms == 500 && harness.frame.delta_ms == 250, "clock");
+}

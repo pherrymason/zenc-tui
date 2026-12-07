@@ -1,0 +1,61 @@
+// Shows the keys the decoder reads, newest at the top. Ctrl-C quits.
+//
+//   zc run -w examples/keys.zc -o build/keys
+
+import "std/io.zc"
+import "../src/tui.zc"
+
+def KEPT = 200;
+
+struct KeyLog {
+    names: Vec<char*>;    // owned copies: they outlive the frame
+}
+
+impl KeyLog {
+    fn name(key: TuiKey) -> char* {
+        match key {
+            TuiKey::Char(r) => { return f"Char U+{(int)r:04X}"; },
+            TuiKey::Ctrl(r) => { return f"Ctrl+{(char)r}"; },
+            TuiKey::Alt(r) => { return f"Alt+{(char)r}"; },
+            TuiKey::Function(n) => { return f"F{(int)n}"; },
+            TuiKey::Enter => { return "Enter"; },
+            TuiKey::Tab => { return "Tab"; },
+            TuiKey::BackTab => { return "Shift+Tab"; },
+            TuiKey::Backspace => { return "Backspace"; },
+            TuiKey::Escape => { return "Escape"; },
+            TuiKey::Up => { return "Up"; },
+            TuiKey::Down => { return "Down"; },
+            TuiKey::Left => { return "Left"; },
+            TuiKey::Right => { return "Right"; },
+            TuiKey::Home => { return "Home"; },
+            TuiKey::End => { return "End"; },
+            TuiKey::PageUp => { return "PageUp"; },
+            TuiKey::PageDown => { return "PageDown"; },
+            TuiKey::Insert => { return "Insert"; },
+            TuiKey::Delete => { return "Delete"; },
+            TuiKey::None => { return "None"; },
+        }
+    }
+}
+
+impl TuiApp for KeyLog {
+    fn key(self, _frame: TuiFrame*, key: TuiKey) {
+        if self.names.length() >= KEPT { self.names.remove(0); }
+        self.names.push(strdup(KeyLog::name(key)));
+    }
+
+    fn view(self, frame: TuiFrame*) {
+        let (title, body) = frame.area().take_top(2);
+        frame.screen.text(1, title.y, "Press keys. Ctrl-C quits.", frame.theme.title);
+        let count = (int)self.names.length();
+        for i in 0..body.height {
+            if i >= count { break; }
+            frame.screen.text(1, body.y + i, self.names.get((usize)(count - 1 - i)), frame.theme.text);
+        }
+    }
+}
+
+fn main() {
+    let log = KeyLog { names: Vec<char*>::new() };
+    if !Tui::run(&log) { println("keys needs an interactive terminal."); }
+}

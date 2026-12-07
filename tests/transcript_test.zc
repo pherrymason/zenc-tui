@@ -1,0 +1,80 @@
+import "std/io.zc"
+import "../src/tui.zc"
+
+fn row_of(harness: TuiHarness*, y: int) -> String { return harness.frame.screen.row_text(y); }
+
+fn conversation(count: int) -> Vec<TuiTranscriptEntry> {
+    let entries = Vec<TuiTranscriptEntry>::new();
+    let plain = TuiStyle::plain();
+    for i in 0..count {
+        if i % 2 == 0 { entries.push(TuiTranscriptEntry::new("Q", "how are you", plain, plain)); }
+        else { entries.push(TuiTranscriptEntry::new("A", "fine, thanks", plain, plain)); }
+    }
+    return entries;
+}
+
+test "entries are laid out with speakers and blank rows between them" {
+    let entries = conversation(2);
+    let harness = TuiHarness::new(20, 4);
+    let state = TuiScrollState::following();
+    TuiTranscript::draw(&harness.frame, harness.frame.area(), &entries, 3, &state, TuiColor::white());
+    let first = row_of(&harness, 0);
+    let blank = row_of(&harness, 1);
+    let second = row_of(&harness, 2);
+    assert(first.eq_str("Q  how are you"), "speaker and text");
+    assert(blank.eq_str(""), "blank row between entries");
+    assert(second.eq_str("A  fine, thanks"), "second entry");
+    assert(state.total == 3, "three rows");
+}
+
+test "long texts wrap under their own column" {
+    let entries = Vec<TuiTranscriptEntry>::new();
+    entries.push(TuiTranscriptEntry::new("A", "one two three four", TuiStyle::plain(), TuiStyle::plain()));
+    let harness = TuiHarness::new(13, 3);
+    let state = TuiScrollState::following();
+    TuiTranscript::draw(&harness.frame, harness.frame.area(), &entries, 3, &state, TuiColor::white());
+    // Text column: 13 - 3 = 10 cells. The two rows fit, so no column goes to
+    // the scroll bar (the old marks always took one).
+    let first = row_of(&harness, 0);
+    let second = row_of(&harness, 1);
+    assert(first.eq_str("A  one two"), "first row");
+    assert(second.eq_str("   three four"), "second row, under the text");
+}
+
+test "the log follows the newest entry until the user scrolls up" {
+    let entries = conversation(6);   // 11 rows
+    let harness = TuiHarness::new(20, 4);
+    let state = TuiScrollState::following();
+    TuiTranscript::draw(&harness.frame, harness.frame.area(), &entries, 3, &state, TuiColor::white());
+    assert(state.offset == 7, "shows the last four rows");
+    let last = row_of(&harness, 3);
+    // The log overflows, so column 19 is the scroll bar.
+    assert(last.starts_with("A  fine, thanks "), "the newest entry at the bottom");
+    assert(harness.frame.screen.cell(19, 3).ch == TUI_SCROLL_THUMB, "the thumb at the bottom");
+    state.handle(TuiKey::PageUp);
+    assert(!state.follow && state.offset == 4, "scrolled up three rows");
+    entries.push(TuiTranscriptEntry::new("Q", "and then", TuiStyle::plain(), TuiStyle::plain()));
+    harness.frame.screen.clear();
+    TuiTranscript::draw(&harness.frame, harness.frame.area(), &entries, 3, &state, TuiColor::white());
+    assert(state.offset == 4, "a new entry does not move a log the user scrolled");
+    let more = row_of(&harness, 3);
+    assert(more.contains_str("▼ more"), "says there is more below");
+    state.handle(TuiKey::End);
+    harness.frame.screen.clear();
+    TuiTranscript::draw(&harness.frame, harness.frame.area(), &entries, 3, &state, TuiColor::white());
+    assert(state.follow && state.offset == 9, "End follows again");
+}
+
+test "a typing entry shows its first bytes and takes only the rows it reached" {
+    let entries = Vec<TuiTranscriptEntry>::new();
+    let text = "one two three four";
+    entries.push(TuiTranscriptEntry::new("A", text, TuiStyle::plain(), TuiStyle::plain()).typing_to(5));
+    let harness = TuiHarness::new(13, 3);
+    let state = TuiScrollState::following();
+    TuiTranscript::draw(&harness.frame, harness.frame.area(), &entries, 3, &state, TuiColor::white());
+    let first = row_of(&harness, 0);
+    assert(first.eq_str("A  one t█"), "five bytes and the cursor");
+    assert(state.total == 1, "the second row is not reached yet");
+    let done = TuiTranscriptEntry::new("A", text, TuiStyle::plain(), TuiStyle::plain()).typing_to(strlen(text));
+    assert(!done.typing, "all bytes shown: not typing");
+}

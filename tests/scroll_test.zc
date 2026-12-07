@@ -1,0 +1,93 @@
+import "std/io.zc"
+import "../src/tui.zc"
+
+fn row_of(harness: TuiHarness*, y: int) -> String { return harness.frame.screen.row_text(y); }
+
+test "layout clamps the offset to the content" {
+    let state = TuiScrollState::new();
+    state.offset = 50;
+    state.layout(10, 4);
+    assert(state.offset == 6, "the last page");
+    assert(state.end() == 10, "ends at the last row");
+    state.layout(3, 4);
+    assert(state.offset == 0 && !state.overflows(), "everything fits");
+}
+
+test "keys scroll by one, by page and to the ends" {
+    let state = TuiScrollState::new();
+    state.layout(20, 5);
+    state.handle(TuiKey::Down);
+    assert(state.offset == 1, "down one");
+    state.handle(TuiKey::PageDown);
+    assert(state.offset == 5, "a page keeps one row of context");
+    state.handle(TuiKey::End);
+    assert(state.offset == 15, "end");
+    state.handle(TuiKey::Home);
+    assert(state.offset == 0 && !state.can_scroll_up(), "home");
+}
+
+test "reveal brings a row into view with the least movement" {
+    let state = TuiScrollState::new();
+    state.layout(20, 5);
+    state.reveal(7);
+    assert(state.offset == 3, "row 7 at the bottom");
+    state.reveal(5);
+    assert(state.offset == 3, "already visible: no move");
+    state.reveal(1);
+    assert(state.offset == 1, "row 1 at the top");
+}
+
+test "a following state stays at the end until scrolled up" {
+    let state = TuiScrollState::following();
+    state.layout(10, 4);
+    assert(state.offset == 6, "starts at the end");
+    state.layout(12, 4);
+    assert(state.offset == 8, "new rows keep it at the end");
+    state.handle(TuiKey::Up);
+    assert(!state.follow, "scrolling up stops following");
+    state.layout(15, 4);
+    assert(state.offset == 7, "new rows do not move it");
+    state.handle(TuiKey::Down);
+    state.handle(TuiKey::Down);
+    state.handle(TuiKey::Down);
+    state.handle(TuiKey::Down);
+    assert(state.follow && state.offset == 11, "back at the bottom it follows again");
+}
+
+test "the scroll area takes a column for the bar only when it overflows" {
+    let harness = TuiHarness::new(10, 4);
+    let state = TuiScrollState::new();
+    let fits = TuiScrollArea::draw(&harness.frame, harness.frame.area(), 4, &state);
+    assert(fits.width == 10, "no bar");
+    let content = TuiScrollArea::draw(&harness.frame, harness.frame.area(), 8, &state);
+    assert(content.width == 8, "a blank column and the bar");
+    assert(harness.frame.screen.cell(9, 0).ch == TUI_SCROLL_THUMB, "thumb at the top");
+    assert(harness.frame.screen.cell(9, 1).ch == TUI_SCROLL_THUMB, "half the track: half the rows show");
+    assert(harness.frame.screen.cell(9, 2).ch == TUI_SCROLL_TRACK, "track below");
+}
+
+test "the thumb reaches the bottom at the last page" {
+    let harness = TuiHarness::new(10, 4);
+    let state = TuiScrollState::new();
+    state.scroll_to_end();
+    state.offset = 100;
+    TuiScrollArea::draw(&harness.frame, harness.frame.area(), 8, &state);
+    assert(state.offset == 4, "clamped");
+    assert(harness.frame.screen.cell(9, 1).ch == TUI_SCROLL_TRACK, "track above");
+    assert(harness.frame.screen.cell(9, 3).ch == TUI_SCROLL_THUMB, "thumb at the bottom");
+}
+
+test "any widget can draw its own rows in the area" {
+    let harness = TuiHarness::new(8, 3);
+    let state = TuiScrollState::new();
+    let names: char*[5] = ["ann", "bob", "cy", "dee", "eve"];
+    state.offset = 2;
+    let content = TuiScrollArea::draw(&harness.frame, harness.frame.area(), 5, &state);
+    for i in state.offset..state.end() {
+        harness.frame.screen.text(content.x, content.y + i - state.offset, names[i], TuiStyle::plain());
+    }
+    let top = row_of(&harness, 0);
+    let bottom = row_of(&harness, 2);
+    assert(top.starts_with("cy"), "third name on top");
+    assert(bottom.starts_with("eve"), "last name at the bottom");
+}

@@ -1,0 +1,242 @@
+// A team's calendar on a timeline: six people on launch day. Solid bars are
+// accepted meetings; shaded bars are tentative. A red ╳ is someone booked in
+// two meetings at once.
+//
+//   zc run -w examples/calendar.zc -o build/calendar
+//
+// Left/Right move the time cursor (PageUp/PageDown by an hour), Up/Down pick
+// a person, Enter says what the cursor shows, q quits.
+
+import "std/io.zc"
+import "../src/tui.zc"
+
+def KIND_COUNT = 7;
+def SIDE_PANEL_WIDTH = 36;
+
+def STANDUP = 0;
+def FOCUS = 1;
+def DESIGN = 2;
+def ONE_ON_ONE = 3;
+def REVIEW = 4;
+def INTERVIEW = 5;
+def LUNCH = 6;
+
+fn at(hour: int, minute: int) -> int { return hour * 60 + minute; }
+
+struct Calendar {
+    kind_names: char*[7];
+    kind_colors: u32[7];
+    timeline: TuiTimelineState;
+    toast: TuiToast;
+    looked: int;
+}
+
+impl Calendar {
+    fn color(self, kind: int) -> TuiColor { return TuiColor::rgb(self.kind_colors[kind]); }
+
+    // The day, built from scratch every frame like the rows of a list.
+    fn day(self) -> TuiTimelineData {
+        let data = TuiTimelineData::new(at(9, 0), at(18, 30), 60);
+        let maya = data.lane("Maya Chen");
+        let jonas = data.lane("Jonas Berg");
+        let priya = data.lane("Priya Nair");
+        let tomas = data.lane("Tomás Ruiz");
+        let lena = data.lane("Lena Kowal");
+        let ravi = data.lane("Ravi Shah");
+
+        self.book(&data, maya, at(9, 30), at(10, 0), STANDUP, false);
+        self.book(&data, maya, at(10, 0), at(12, 0), DESIGN, false);
+        self.book(&data, maya, at(12, 30), at(13, 30), LUNCH, true);
+        self.book(&data, maya, at(14, 0), at(16, 30), REVIEW, false);
+        self.book(&data, maya, at(16, 30), at(18, 30), FOCUS, true);
+
+        self.book(&data, jonas, at(9, 30), at(10, 0), STANDUP, false);
+        self.book(&data, jonas, at(10, 0), at(11, 0), ONE_ON_ONE, false);
+        self.book(&data, jonas, at(10, 30), at(12, 0), INTERVIEW, false);
+        self.book(&data, jonas, at(13, 0), at(14, 0), LUNCH, false);
+        self.book(&data, jonas, at(14, 0), at(18, 0), FOCUS, false);
+
+        self.book(&data, priya, at(9, 30), at(10, 0), STANDUP, false);
+        self.book(&data, priya, at(11, 0), at(12, 30), DESIGN, true);
+        self.book(&data, priya, at(12, 30), at(13, 30), LUNCH, false);
+        self.book(&data, priya, at(14, 30), at(16, 0), INTERVIEW, false);
+        self.book(&data, priya, at(15, 30), at(17, 0), REVIEW, false);
+
+        self.book(&data, tomas, at(9, 30), at(10, 0), STANDUP, false);
+        self.book(&data, tomas, at(10, 0), at(13, 0), FOCUS, false);
+        self.book(&data, tomas, at(13, 0), at(14, 0), LUNCH, true);
+        self.book(&data, tomas, at(14, 0), at(15, 0), ONE_ON_ONE, false);
+        self.book(&data, tomas, at(15, 0), at(18, 0), REVIEW, true);
+
+        self.book(&data, lena, at(9, 30), at(10, 0), STANDUP, false);
+        self.book(&data, lena, at(10, 0), at(12, 30), DESIGN, false);
+        self.book(&data, lena, at(13, 30), at(14, 30), LUNCH, false);
+        self.book(&data, lena, at(14, 30), at(16, 0), ONE_ON_ONE, true);
+
+        self.book(&data, ravi, at(9, 30), at(10, 0), STANDUP, false);
+        self.book(&data, ravi, at(10, 0), at(12, 0), REVIEW, false);
+        self.book(&data, ravi, at(12, 0), at(13, 0), LUNCH, false);
+        self.book(&data, ravi, at(13, 0), at(17, 0), FOCUS, true);
+
+        data.marker(at(9, 30), "standup", TuiColor::rgb(0x90e0ef));
+        data.marker(at(15, 0), "launch", TuiColor::rgb(0xff3355));
+        data.marker(at(17, 0), "demo", TuiColor::rgb(0xffd60a));
+        return data;
+    }
+
+    fn book(self, data: TuiTimelineData*, lane: int, from: int, to: int, kind: int, tentative: bool) {
+        if tentative { data.claim(lane, from, to, self.kind_names[kind], self.color(kind)); }
+        else { data.span(lane, from, to, self.kind_names[kind], self.color(kind)); }
+    }
+
+    fn clash_count(data: TuiTimelineData*) -> int {
+        let n = 0;
+        for lane in 0..(int)data.lanes.length() { if data.has_conflict(lane) { n += 1; } }
+        return n;
+    }
+
+    // What the cursor shows for one person, as a short sentence for the toast.
+    fn describe(self, data: TuiTimelineData*, lane: int, minute: int) -> char* {
+        let found = data.spans_at(lane, minute);
+        let name = data.lanes.get((usize)lane);
+        if found.length() == 0 { return f"{name} is free."; }
+        let first = data.spans.get(found.get(0));
+        if found.length() >= 2 {
+            let second = data.spans.get(found.get(1));
+            return f"{name} is booked in {first.label} AND {second.label}.";
+        }
+        if first.uncertain { return f"{name}: {first.label}, maybe."; }
+        return f"{name} is in {first.label}.";
+    }
+
+    fn draw_header(self, frame: TuiFrame*, area: TuiRect, data: TuiTimelineData*) {
+        TuiDraw::gradient_fill(frame, area, TuiColor::rgb(0x3a0ca3), TuiColor::rgb(0x4cc9f0));
+        let white = TuiStyle::plain().with_foreground(TuiColor::rgb(0xffffff)).with(TUI_BOLD);
+        let x = area.x + 2;
+        x += frame.screen.text(x, area.y, "TEAM CALENDAR", white);
+        x += frame.screen.text(x, area.y, "  ·  Thursday, launch day",
+                               TuiStyle::plain().with_foreground(TuiColor::rgb(0xe0d7ff)));
+        let clashes = Calendar::clash_count(data);
+        let summary = frame.keep(f"{(int)data.lanes.length()} people   {clashes} double booked ");
+        frame.screen.text(area.right() - TuiText::width(summary) - 1, area.y, summary, white);
+    }
+
+    fn draw_side_panel(self, frame: TuiFrame*, area: TuiRect, data: TuiTimelineData*) {
+        let panel = TuiStyle::plain().with_background(TuiColor::rgb(0x16162a));
+        frame.screen.fill(area, ' ', panel);
+        let inner = area.inset_xy(2, 1);
+        let clock: char[6];
+        TuiTimeline::clock(self.timeline.cursor, clock);
+        let y = inner.y;
+        frame.screen.text(inner.x, y, frame.keep(f"◆ AT {clock}"),
+                          panel.with_foreground(TuiColor::rgb(0x5ce1e6)).with(TUI_BOLD));
+        y += 2;
+        for lane in 0..(int)data.lanes.length() {
+            if y >= inner.bottom() { break; }
+            let selected = lane == self.timeline.lane;
+            let name_style = panel.with_foreground(TuiColor::rgb(if selected { 0xffffff } else { 0x9a9ab0 }));
+            if selected { name_style = name_style.with(TUI_BOLD); }
+            frame.screen.text_in(inner, inner.x, y, data.lanes.get((usize)lane), name_style);
+            self.draw_status(frame, inner, inner.x + 13, y, data, lane, panel);
+            y += 1;
+        }
+        y += 1;
+        if y < inner.bottom() {
+            frame.screen.text(inner.x, y, "MEETINGS", panel.with_foreground(TuiColor::rgb(0x9a9ab0)).with(TUI_BOLD));
+            y += 1;
+        }
+        for kind in 0..KIND_COUNT {
+            let row = y + kind / 2;
+            if row >= inner.bottom() { break; }
+            let x = inner.x + (kind % 2) * 16;
+            frame.screen.text(x, row, "██", panel.with_foreground(self.color(kind)));
+            frame.screen.text(x + 3, row, self.kind_names[kind], panel.with_foreground(TuiColor::rgb(0xd0d0e0)));
+        }
+        y += (KIND_COUNT + 1) / 2 + 1;
+        if y + 2 < inner.bottom() {
+            let muted = panel.with_foreground(TuiColor::rgb(0x9a9ab0));
+            frame.screen.text(inner.x, y, "████", panel.with_foreground(TuiColor::rgb(0x9b5de5)));
+            frame.screen.text(inner.x + 5, y, "accepted", muted);
+            frame.screen.text(inner.x + 16, y, "░░░░", panel.with_foreground(TuiColor::rgb(0x9b5de5)));
+            frame.screen.text(inner.x + 21, y, "tentative", muted);
+            frame.screen.text(inner.x, y + 1, " ╳╳ ", panel.with_background(TuiColor::rgb(0xe0115f)).with_foreground(TuiColor::rgb(0xffffff)));
+            frame.screen.text(inner.x + 5, y + 1, "double booked", muted);
+        }
+    }
+
+    fn draw_status(self, frame: TuiFrame*, area: TuiRect, x: int, y: int, data: TuiTimelineData*,
+                   lane: int, panel: TuiStyle) {
+        let found = data.spans_at(lane, self.timeline.cursor);
+        if found.length() == 0 {
+            frame.screen.text_in(area, x, y, "· free", panel.with_foreground(TuiColor::rgb(0x5a5a70)).with(TUI_ITALIC));
+            return;
+        }
+        if found.length() >= 2 {
+            let alarm = panel.with_foreground(TuiColor::rgb(0xff3355)).with(TUI_BOLD);
+            let first = data.spans.get(found.get(0));
+            let second = data.spans.get(found.get(1));
+            frame.screen.text_in(area, x, y, frame.keep(f"╳ {first.label}+{second.label}"), alarm);
+            return;
+        }
+        let span = data.spans.get(found.get(0));
+        let chip = if span.uncertain { "░ " } else { "■ " };
+        let used = frame.screen.text_in(area, x, y, chip, panel.with_foreground(span.color));
+        let label_style = panel.with_foreground(span.color);
+        if span.uncertain { label_style = label_style.with(TUI_ITALIC); } else { label_style = label_style.with(TUI_BOLD); }
+        frame.screen.text_in(area, x + used, y, span.label, label_style);
+    }
+
+    fn draw_footer(self, frame: TuiFrame*, area: TuiRect) {
+        let cap = TuiColor::rgb(0x3d3d5c);
+        let text = TuiColor::rgb(0x9a9ab0);
+        let x = area.x + 1;
+        x += TuiDraw::key_hint(frame, x, area.y, "←→", "time", cap, text);
+        x += TuiDraw::key_hint(frame, x, area.y, "PgUp PgDn", "hour", cap, text);
+        x += TuiDraw::key_hint(frame, x, area.y, "↑↓", "person", cap, text);
+        x += TuiDraw::key_hint(frame, x, area.y, "Enter", "who's where", TuiColor::rgb(0x5ce1e6), text);
+        TuiDraw::key_hint(frame, x, area.y, "q", "quit", cap, text);
+    }
+}
+
+impl TuiApp for Calendar {
+    fn key(self, frame: TuiFrame*, key: TuiKey) {
+        let data = self.day();
+        if self.timeline.handle(key, &data) { return; }
+        match key {
+            TuiKey::Enter => {
+                let found = data.spans_at(self.timeline.lane, self.timeline.cursor);
+                let style = TuiStyle::plain().with_foreground(TuiColor::rgb(0x101010)).with_background(TuiColor::rgb(0x80ed99));
+                if found.length() >= 2 { style = TuiStyle::plain().with_foreground(TuiColor::rgb(0xffffff)).with_background(TuiColor::rgb(0xe0115f)).with(TUI_BOLD); }
+                else if found.length() == 0 { style = TuiStyle::plain().with_foreground(TuiColor::rgb(0x101010)).with_background(TuiColor::rgb(0xffd60a)); }
+                frame.theme.toast = style;
+                self.toast.show(frame, self.describe(&data, self.timeline.lane, self.timeline.cursor), 3000);
+                self.looked += 1;
+            },
+            TuiKey::Char(c) => { if c == 'q' { frame.quit(); } },
+            _ => {},
+        }
+    }
+
+    fn view(self, frame: TuiFrame*) {
+        let data = self.day();
+        let (header, rest) = frame.area().take_top(1);
+        let (footer, middle) = rest.take_bottom(1);
+        let (side, chart_area) = middle.take_right(SIDE_PANEL_WIDTH);
+        self.draw_header(frame, header, &data);
+        TuiTimeline::draw(frame, chart_area.inset_xy(1, 1), &data, &self.timeline, 14, TuiTimelineColors::default());
+        self.draw_side_panel(frame, side, &data);
+        self.draw_footer(frame, footer);
+        self.toast.draw(frame, TuiRect::new(chart_area.x, chart_area.bottom() - 1, chart_area.width - 1, 1));
+    }
+}
+
+fn main() {
+    let calendar = Calendar {
+        kind_names: ["Standup", "Focus", "Design", "1:1", "Review", "Interview", "Lunch"],
+        kind_colors: [0x90e0ef, 0x3a86ff, 0x9b5de5, 0x2ec4b6, 0xff9f1c, 0xf15bb5, 0x80ed99],
+        timeline: TuiTimelineState::new(at(15, 30), 10),
+        toast: TuiToast::new(),
+        looked: 0,
+    };
+    if !Tui::run(&calendar) { println("calendar needs an interactive terminal."); }
+}

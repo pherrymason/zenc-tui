@@ -1,0 +1,232 @@
+// A vertical list. The rows come from the caller every frame (see `TuiRow`);
+// the list only keeps the selection and the scroll in a `TuiListState`.
+//
+// Headers are drawn but never selected: moving skips them. Each row carries
+// the value it stands for (an action, an id, an enum cast to int), so the
+// caller does not keep a parallel array of options.
+
+import "std/vec.zc"
+import "std/option.zc"
+import "./tui_scroll.zc"
+
+enum TuiRowKind { Item, Dimmed, Header }
+
+@derive(Copy)
+struct TuiRow {
+    label: char*;
+    suffix: char*;    // drawn at the right edge, in the muted style
+    detail: char*;    // longer text, for `TuiListDetail`
+    kind: TuiRowKind;
+    value: int;
+    struck: bool;
+}
+
+impl TuiRow {
+    fn item(label: char*, value: int) -> TuiRow {
+        return TuiRow { label: label, suffix: "", detail: "", kind: TuiRowKind::Item, value: value };
+    }
+    fn header(label: char*) -> TuiRow {
+        return TuiRow { label: label, suffix: "", detail: "", kind: TuiRowKind::Header, value: -1 };
+    }
+    fn with_suffix(self, suffix: char*) -> TuiRow {
+        let row = *self;
+        row.suffix = suffix;
+        return row;
+    }
+    fn with_detail(self, detail: char*) -> TuiRow {
+        let row = *self;
+        row.detail = detail;
+        return row;
+    }
+    // Selectable, but drawn as not available.
+    fn dimmed(self) -> TuiRow {
+        let row = *self;
+        row.kind = TuiRowKind::Dimmed;
+        return row;
+    }
+    fn struck_out(self) -> TuiRow {
+        let row = *self;
+        row.struck = true;
+        return row;
+    }
+    fn is_selectable(self) -> bool { return self.kind != TuiRowKind::Header; }
+}
+
+struct TuiListState {
+    selected: int;
+    scroll: TuiScrollState;
+    track_value: bool;    // keep the selection on the same value when rows change
+    selected_value: int;
+}
+
+impl TuiListState {
+    fn new() -> TuiListState { return TuiListState { selected: 0, scroll: TuiScrollState::new() }; }
+
+    // A list whose rows change on their own (deliveries that arrive): the
+    // selection follows the selected row's value, not its position.
+    fn tracking_value() -> TuiListState {
+        let state = TuiListState::new();
+        state.track_value = true;
+        return state;
+    }
+
+    fn reset(self) {
+        self.selected = 0;
+        self.scroll.scroll_to_start();
+    }
+
+    fn selected_row(self, rows: Vec<TuiRow>*) -> Option<TuiRow> {
+        self.fix(rows);
+        if self.selected < 0 || self.selected >= (int)rows.length() { return Option<TuiRow>::None(); }
+        let row = rows.get((usize)self.selected);
+        if !row.is_selectable() { return Option<TuiRow>::None(); }
+        return Option<TuiRow>::Some(row);
+    }
+
+    // The selected row's value, or `fallback` if nothing is selected.
+    fn selected_value_or(self, rows: Vec<TuiRow>*, fallback: int) -> int {
+        let row = self.selected_row(rows);
+        if row.is_none() { return fallback; }
+        return row.unwrap().value;
+    }
+
+    // Selects the row with this value, if there is one.
+    fn select_value(self, rows: Vec<TuiRow>*, value: int) {
+        for i in 0..rows.length() {
+            let row = rows.get(i);
+            if row.is_selectable() && row.value == value {
+                self.selected = (int)i;
+                self.selected_value = value;
+                return;
+            }
+        }
+    }
+
+    // Puts the selection back on a selectable row after the rows changed.
+    fn fix(self, rows: Vec<TuiRow>*) {
+        let count = (int)rows.length();
+        if count == 0 {
+            self.selected = 0;
+            self.scroll.scroll_to_start();
+            return;
+        }
+        if self.track_value { self.select_value(rows, self.selected_value); }
+        if self.selected >= count { self.selected = count - 1; }
+        if self.selected < 0 { self.selected = 0; }
+        if !rows.get((usize)self.selected).is_selectable() {
+            let next = self.find(rows, self.selected, 1);
+            if next < 0 { next = self.find(rows, self.selected, -1); }
+            if next >= 0 { self.selected = next; }
+        }
+        self.remember_value(rows);
+    }
+
+    // The first selectable row from `start` (included) going in `step`, or -1.
+    fn find(self, rows: Vec<TuiRow>*, start: int, step: int) -> int {
+        let i = start;
+        while i >= 0 && i < (int)rows.length() {
+            if rows.get((usize)i).is_selectable() { return i; }
+            i += step;
+        }
+        return -1;
+    }
+
+    fn remember_value(self, rows: Vec<TuiRow>*) {
+        if self.selected < (int)rows.length() {
+            self.selected_value = rows.get((usize)self.selected).value;
+        }
+    }
+
+    // Moves `steps` selectable rows up (negative) or down; stops at the ends.
+    fn move_by(self, rows: Vec<TuiRow>*, steps: int) {
+        let step = if steps < 0 { -1 } else { 1 };
+        let left = if steps < 0 { -steps } else { steps };
+        while left > 0 {
+            let next = self.find(rows, self.selected + step, step);
+            if next < 0 { break; }
+            self.selected = next;
+            left -= 1;
+        }
+        self.remember_value(rows);
+    }
+
+    // Arrows, Home/End and PageUp/PageDown. True if the key moved the list.
+    fn handle(self, rows: Vec<TuiRow>*, key: TuiKey) -> bool {
+        self.fix(rows);
+        if rows.is_empty() { return false; }
+        match key {
+            TuiKey::Up => { self.move_by(rows, -1); return true; },
+            TuiKey::Down => { self.move_by(rows, 1); return true; },
+            TuiKey::PageUp => { self.move_by(rows, -self.scroll.page); return true; },
+            TuiKey::PageDown => { self.move_by(rows, self.scroll.page); return true; },
+            TuiKey::Home => {
+                let first = self.find(rows, 0, 1);
+                if first >= 0 { self.selected = first; }
+                self.remember_value(rows);
+                return true;
+            },
+            TuiKey::End => {
+                let last = self.find(rows, (int)rows.length() - 1, -1);
+                if last >= 0 { self.selected = last; }
+                self.remember_value(rows);
+                return true;
+            },
+            _ => { return false; },
+        }
+    }
+
+}
+
+struct TuiList {}
+
+impl TuiList {
+    // Draws the rows that fit in `area`. Without focus the selected row uses
+    // the theme's `selected_unfocused` style.
+    fn draw(frame: TuiFrame*, area: TuiRect, rows: Vec<TuiRow>*, state: TuiListState*, focused: bool) {
+        if area.is_empty() { return; }
+        TuiList::scroll_to_selected(area, rows, state);
+        let content = TuiScrollArea::draw(frame, area, (int)rows.length(), &state.scroll);
+        TuiList::draw_rows(frame, content, rows, state, focused);
+    }
+
+    // The rows only, with no scroll bar: for a caller that shows the scroll on
+    // a border with `TuiScrollArea::draw_thumb`.
+    fn draw_rows(frame: TuiFrame*, area: TuiRect, rows: Vec<TuiRow>*, state: TuiListState*, focused: bool) {
+        if area.is_empty() { return; }
+        TuiList::scroll_to_selected(area, rows, state);
+        for index in state.scroll.offset..state.scroll.end() {
+            let row = rows.get((usize)index);
+            TuiList::draw_row(frame, area.row(index - state.scroll.offset), row, index == state.selected, focused);
+        }
+    }
+
+    fn scroll_to_selected(area: TuiRect, rows: Vec<TuiRow>*, state: TuiListState*) {
+        state.fix(rows);
+        state.scroll.layout((int)rows.length(), area.height);
+        state.scroll.reveal(state.selected);
+    }
+
+    fn draw_row(frame: TuiFrame*, line: TuiRect, row: TuiRow, selected: bool, focused: bool) {
+        let theme = &frame.theme;
+        let style = theme.text;
+        match row.kind {
+            TuiRowKind::Header => { style = theme.header; },
+            TuiRowKind::Dimmed => { style = theme.dimmed; },
+            TuiRowKind::Item => {},
+        }
+        if row.struck { style = style.with(TUI_STRIKE); }
+        let suffix_style = theme.muted;
+        if selected {
+            style = if focused { theme.selected } else { theme.selected_unfocused };
+            if row.kind == TuiRowKind::Dimmed { style = style.with(TUI_DIM); }
+            suffix_style = style;
+            frame.screen.fill(line, ' ', style);
+        }
+        let label_area = line;
+        if row.suffix != NULL && row.suffix[0] != 0 {
+            let suffix_x = TuiDraw::text_right(frame, line.inset_xy(1, 0), line.y, row.suffix, suffix_style);
+            label_area = TuiRect::new(line.x, line.y, suffix_x - line.x - 1, 1);
+        }
+        TuiDraw::text_ellipsis(frame, label_area, line.x + 1, line.y, row.label, style);
+    }
+}

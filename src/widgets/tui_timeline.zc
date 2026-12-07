@@ -1,0 +1,404 @@
+// A timeline: one lane per person (or machine, or room), a bar for each
+// stretch of time it is busy, like a calendar:
+//
+//   - bar edges have half a cell of precision (▌ ▐);
+//   - an unconfirmed stretch (`claim`: tentative, planned) is shaded (░)
+//     instead of solid;
+//   - two stretches of the same lane that overlap are a conflict (double
+//     booked) and are drawn as ╳ on red;
+//   - markers are vertical lines through every lane (a deadline, a launch);
+//   - a time cursor moves with Left/Right; `spans_at` says who was where.
+//
+// Times are minutes from any origin; past 24:00 the clock wraps (01:30).
+// The data is built by the caller every frame, like the rows of a list.
+
+import "std/vec.zc"
+import "./tui_box.zc"
+
+@derive(Copy)
+struct TuiTimelineSpan {
+    lane: int;
+    start: int;        // minutes, included
+    end: int;          // minutes, excluded
+    label: char*;
+    color: TuiColor;
+    uncertain: bool;   // not confirmed: drawn shaded
+}
+
+@derive(Copy)
+struct TuiTimelineMarker {
+    at: int;
+    label: char*;
+    color: TuiColor;
+}
+
+struct TuiTimelineData {
+    start: int;
+    end: int;
+    tick: int;         // minutes between labels on the time axis
+    lanes: Vec<char*>;
+    spans: Vec<TuiTimelineSpan>;
+    markers: Vec<TuiTimelineMarker>;
+}
+
+impl TuiTimelineData {
+    fn new(start: int, end: int, tick: int) -> TuiTimelineData {
+        return TuiTimelineData {
+            start: start, end: end, tick: tick,
+            lanes: Vec<char*>::new(),
+            spans: Vec<TuiTimelineSpan>::new(),
+            markers: Vec<TuiTimelineMarker>::new(),
+        };
+    }
+
+    // Adds a lane and returns its index.
+    fn lane(self, name: char*) -> int {
+        self.lanes.push(name);
+        return (int)self.lanes.length() - 1;
+    }
+
+    // A confirmed stretch.
+    fn span(self, lane: int, start: int, end: int, label: char*, color: TuiColor) {
+        self.spans.push(TuiTimelineSpan { lane: lane, start: start, end: end, label: label, color: color, uncertain: false });
+    }
+
+    // A stretch that is not confirmed (tentative, planned): drawn shaded.
+    fn claim(self, lane: int, start: int, end: int, label: char*, color: TuiColor) {
+        self.spans.push(TuiTimelineSpan { lane: lane, start: start, end: end, label: label, color: color, uncertain: true });
+    }
+
+    fn marker(self, at: int, label: char*, color: TuiColor) {
+        self.markers.push(TuiTimelineMarker { at: at, label: label, color: color });
+    }
+
+    // Indexes of the spans of `lane` that contain `minute`.
+    fn spans_at(self, lane: int, minute: int) -> Vec<usize> {
+        let found = Vec<usize>::new();
+        for i in 0..self.spans.length() {
+            let span = self.spans.get(i);
+            if span.lane == lane && span.start <= minute && minute < span.end { found.push(i); }
+        }
+        return found;
+    }
+
+    // Whether two spans of `lane` overlap anywhere.
+    fn has_conflict(self, lane: int) -> bool {
+        for i in 0..self.spans.length() {
+            for j in (i + 1)..self.spans.length() {
+                if TuiTimelineData::overlap(self.spans.get(i), self.spans.get(j), lane) { return true; }
+            }
+        }
+        return false;
+    }
+
+    fn overlap(a: TuiTimelineSpan, b: TuiTimelineSpan, lane: int) -> bool {
+        return a.lane == lane && b.lane == lane && a.start < b.end && b.start < a.end;
+    }
+}
+
+struct TuiTimelineState {
+    cursor: int;    // minutes
+    lane: int;      // selected lane
+    step: int;      // minutes per Left/Right
+}
+
+impl TuiTimelineState {
+    fn new(cursor: int, step: int) -> TuiTimelineState {
+        return TuiTimelineState { cursor: cursor, lane: 0, step: step };
+    }
+
+    // Left/Right move the cursor, Up/Down the lane, PageUp/PageDown a tick,
+    // Home/End to the ends. True if the key was used.
+    fn handle(self, key: TuiKey, data: TuiTimelineData*) -> bool {
+        let lanes = (int)data.lanes.length();
+        match key {
+            TuiKey::Left => { self.cursor -= self.step; },
+            TuiKey::Right => { self.cursor += self.step; },
+            TuiKey::PageUp => { self.cursor -= data.tick; },
+            TuiKey::PageDown => { self.cursor += data.tick; },
+            TuiKey::Home => { self.cursor = data.start; },
+            TuiKey::End => { self.cursor = data.end - 1; },
+            TuiKey::Up => { if self.lane > 0 { self.lane -= 1; } },
+            TuiKey::Down => { if self.lane < lanes - 1 { self.lane += 1; } },
+            _ => { return false; },
+        }
+        if self.cursor < data.start { self.cursor = data.start; }
+        if self.cursor >= data.end { self.cursor = data.end - 1; }
+        return true;
+    }
+}
+
+// Glyphs.
+def TUI_TIMELINE_TRACK: rune = 0x00B7;     // ·
+def TUI_TIMELINE_LEFT_HALF: rune = 0x258C; // ▌
+def TUI_TIMELINE_RIGHT_HALF: rune = 0x2590;// ▐
+def TUI_TIMELINE_SHADE: rune = 0x2591;     // ░
+def TUI_TIMELINE_CONFLICT: rune = 0x2573;  // ╳
+def TUI_TIMELINE_MARKER_LINE: rune = 0x2502; // │
+
+// The colors the timeline draws with, apart from each span's own.
+@derive(Copy)
+struct TuiTimelineColors {
+    track: TuiColor;
+    axis: TuiColor;
+    lane_name: TuiColor;
+    selected_lane: TuiColor;     // background of the selected lane
+    cursor: TuiColor;
+    conflict: TuiColor;
+}
+
+impl TuiTimelineColors {
+    fn default() -> TuiTimelineColors {
+        return TuiTimelineColors {
+            track: TuiColor::indexed(239),
+            axis: TuiColor::indexed(244),
+            lane_name: TuiColor::indexed(250),
+            selected_lane: TuiColor::indexed(235),
+            cursor: TuiColor::rgb(0x5ce1e6),
+            conflict: TuiColor::rgb(0xe0115f),
+        };
+    }
+}
+
+struct TuiTimeline {}
+
+impl TuiTimeline {
+    // "HH:MM" into `out` (at least 6 bytes).
+    fn clock(minute: int, out: char*) {
+        let m = minute % 1440;
+        if m < 0 { m += 1440; }
+        snprintf(out, 6, "%02d:%02d", m / 60, m % 60);
+    }
+
+    // Half-cells from the chart's left edge to `minute`.
+    fn half_of(minute: int, data: TuiTimelineData*, chart: TuiRect) -> int {
+        let span = data.end - data.start;
+        if span <= 0 { return 0; }
+        return (minute - data.start) * chart.width * 2 / span;
+    }
+
+    // Lane names take `name_width` columns on the left. Each lane takes two
+    // rows when there is room, one otherwise.
+    fn draw(frame: TuiFrame*, area: TuiRect, data: TuiTimelineData*, state: TuiTimelineState*,
+            name_width: int, colors: TuiTimelineColors) {
+        let lane_count = (int)data.lanes.length();
+        if area.is_empty() || lane_count == 0 { return; }
+        let (names, rest) = area.take_left(name_width);
+        let chart_columns = rest.take_left(1).1;
+        let header_rows = 3;
+        let lane_rows = if area.height >= header_rows + lane_count * 2 + 1 { 2 } else { 1 };
+        let chart = TuiRect::new(chart_columns.x, area.y + header_rows, chart_columns.width,
+                                 lane_count * lane_rows);
+        if chart.width < 4 { return; }
+
+        TuiTimeline::draw_axis(frame, area, chart, data, colors);
+        for lane in 0..lane_count {
+            let y = chart.y + lane * lane_rows;
+            if y >= area.bottom() { break; }
+            let selected = lane == state.lane;
+            let row_style = TuiStyle::plain();
+            if selected { row_style = row_style.with_background(colors.selected_lane); }
+            let full_row = TuiRect::new(area.x, y, area.width, 1);
+            frame.screen.fill(full_row, ' ', row_style);
+            for x in chart.x..chart.right() {
+                frame.screen.put(x, y, TUI_TIMELINE_TRACK, row_style.with_foreground(colors.track));
+            }
+            TuiTimeline::draw_lane_name(frame, names, y, data, lane, selected, colors, row_style);
+            TuiTimeline::draw_markers(frame, chart, y, data, row_style, lane_rows == 2);
+            for i in 0..data.spans.length() {
+                let span = data.spans.get(i);
+                if span.lane == lane { TuiTimeline::draw_span(frame, chart, y, data, span, row_style); }
+            }
+            TuiTimeline::draw_conflicts(frame, chart, y, data, lane, colors);
+        }
+        TuiTimeline::draw_cursor(frame, area, chart, data, state, colors);
+    }
+
+    fn draw_lane_name(frame: TuiFrame*, names: TuiRect, y: int, data: TuiTimelineData*, lane: int,
+                      selected: bool, colors: TuiTimelineColors, row_style: TuiStyle) {
+        let row = TuiRect::new(names.x, y, names.width, 1);
+        let style = row_style.with_foreground(colors.lane_name);
+        if selected {
+            style = row_style.with_foreground(TuiColor::rgb(0xffffff)).with(TUI_BOLD);
+            frame.screen.put(row.x, y, 0x25B6, row_style.with_foreground(colors.cursor));
+        }
+        // A lane with a conflict gets a red '!' right after its name.
+        let conflict = data.has_conflict(lane);
+        let flag_room = if conflict { 1 } else { 0 };
+        let name_area = TuiRect::new(row.x + 2, y, row.width - 2 - flag_room, 1);
+        let used = TuiDraw::text_ellipsis(frame, name_area, name_area.x, y, data.lanes.get((usize)lane), style);
+        if conflict {
+            frame.screen.put(name_area.x + used, y, '!', row_style.with_foreground(colors.conflict).with(TUI_BOLD));
+        }
+    }
+
+    // Time labels, the ruler and marker labels above the lanes.
+    fn draw_axis(frame: TuiFrame*, area: TuiRect, chart: TuiRect, data: TuiTimelineData*,
+                 colors: TuiTimelineColors) {
+        let marker_row = area.y;
+        let label_row = area.y + 1;
+        let ruler_row = area.y + 2;
+        let axis = TuiStyle::plain().with_foreground(colors.axis);
+        for x in chart.x..chart.right() { frame.screen.put(x, ruler_row, 0x2500, axis); }
+        let clock: char[6];
+        let last_label_end = chart.x - 1;
+        if data.tick > 0 {
+            let first_tick = data.start + (data.tick - (data.start % data.tick)) % data.tick;
+            let t = first_tick;
+            while t < data.end {
+                let x = chart.x + TuiTimeline::half_of(t, data, chart) / 2;
+                frame.screen.put(x, ruler_row, 0x252C, axis);
+                TuiTimeline::clock(t, clock);
+                let label_x = x - 2;
+                if label_x < chart.x { label_x = chart.x; }
+                if label_x > last_label_end && label_x + 5 <= area.right() {
+                    frame.screen.text(label_x, label_row, clock, axis);
+                    last_label_end = label_x + 5;
+                }
+                t += data.tick;
+            }
+        }
+        // Marker heads first, then their labels where they do not cover
+        // another head or label: right of the head, else left, else none.
+        let taken_from: int[32];
+        let taken_to: int[32];
+        let taken = 0;
+        for i in 0..data.markers.length() {
+            let marker = data.markers.get(i);
+            if marker.at < data.start || marker.at >= data.end || taken >= 32 { continue; }
+            let x = chart.x + TuiTimeline::half_of(marker.at, data, chart) / 2;
+            let style = TuiStyle::plain().with_foreground(marker.color).with(TUI_BOLD);
+            frame.screen.put(x, ruler_row, 0x253C, style);
+            frame.screen.put(x, marker_row, 0x25BC, style);
+            taken_from[taken] = x;
+            taken_to[taken] = x + 1;
+            taken += 1;
+        }
+        for i in 0..data.markers.length() {
+            let marker = data.markers.get(i);
+            if marker.at < data.start || marker.at >= data.end || taken >= 32 { continue; }
+            let x = chart.x + TuiTimeline::half_of(marker.at, data, chart) / 2;
+            let width = TuiText::width(marker.label);
+            let right_x = x + 2;
+            let left_x = x - 1 - width;
+            let label_x = -1;
+            if right_x + width <= area.right() && TuiTimeline::is_free(taken_from, taken_to, taken, right_x - 1, right_x + width + 1) {
+                label_x = right_x;
+            } else if left_x >= area.x && TuiTimeline::is_free(taken_from, taken_to, taken, left_x - 1, left_x + width + 1) {
+                label_x = left_x;
+            }
+            if label_x < 0 { continue; }
+            let style = TuiStyle::plain().with_foreground(marker.color).with(TUI_BOLD);
+            frame.screen.text(label_x, marker_row, marker.label, style);
+            taken_from[taken] = label_x;
+            taken_to[taken] = label_x + width;
+            taken += 1;
+        }
+    }
+
+    // Whether columns [from, to) cross none of the taken ranges, apart from
+    // ranges of one column that are exactly at an end (a label's own head).
+    fn is_free(taken_from: int*, taken_to: int*, count: int, from: int, to: int) -> bool {
+        for i in 0..count {
+            if taken_from[i] < to && from < taken_to[i] {
+                let own_head = taken_to[i] - taken_from[i] == 1 && (taken_from[i] == from || taken_to[i] == to);
+                if !own_head { return false; }
+            }
+        }
+        return true;
+    }
+
+    // Marker lines through a lane (and the gap row under it).
+    fn draw_markers(frame: TuiFrame*, chart: TuiRect, y: int, data: TuiTimelineData*,
+                    row_style: TuiStyle, with_gap_row: bool) {
+        for i in 0..data.markers.length() {
+            let marker = data.markers.get(i);
+            if marker.at < data.start || marker.at >= data.end { continue; }
+            let x = chart.x + TuiTimeline::half_of(marker.at, data, chart) / 2;
+            frame.screen.put(x, y, TUI_TIMELINE_MARKER_LINE, row_style.with_foreground(marker.color));
+            if with_gap_row {
+                frame.screen.put(x, y + 1, TUI_TIMELINE_MARKER_LINE, TuiStyle::plain().with_foreground(marker.color).with(TUI_DIM));
+            }
+        }
+    }
+
+    fn draw_span(frame: TuiFrame*, chart: TuiRect, y: int, data: TuiTimelineData*,
+                 span: TuiTimelineSpan, row_style: TuiStyle) {
+        let start = TuiTimeline::half_of(span.start, data, chart);
+        let end = TuiTimeline::half_of(span.end, data, chart);
+        if end <= start { end = start + 1; }    // never invisible
+        let edge = row_style.with_foreground(span.color);
+        let solid = TuiStyle::plain().with_background(span.color).with_foreground(span.color.contrast());
+        for cell in 0..chart.width {
+            let left = start <= 2 * cell && 2 * cell < end;
+            let right = start <= 2 * cell + 1 && 2 * cell + 1 < end;
+            let x = chart.x + cell;
+            if left && right {
+                if span.uncertain { frame.screen.put(x, y, TUI_TIMELINE_SHADE, edge); }
+                else { frame.screen.put(x, y, ' ', solid); }
+            } else if left {
+                frame.screen.put(x, y, TUI_TIMELINE_LEFT_HALF, edge);
+            } else if right {
+                frame.screen.put(x, y, TUI_TIMELINE_RIGHT_HALF, edge);
+            }
+        }
+        // The label goes over the whole cells, one cell in from the left edge.
+        let first_full = (start + 1) / 2;
+        let last_full = end / 2;     // excluded
+        let room = TuiRect::new(chart.x + first_full, y, last_full - first_full, 1);
+        if room.width >= 3 {
+            let label_style = if span.uncertain { edge.with(TUI_BOLD) } else { solid.with(TUI_BOLD) };
+            TuiDraw::text_ellipsis(frame, room.inset_xy(1, 0), room.x + 1, y, span.label, label_style);
+        }
+    }
+
+    // Where two spans of the lane overlap, ╳ on the conflict color.
+    fn draw_conflicts(frame: TuiFrame*, chart: TuiRect, y: int, data: TuiTimelineData*, lane: int,
+                      colors: TuiTimelineColors) {
+        let style = TuiStyle::plain().with_background(colors.conflict)
+                        .with_foreground(TuiColor::rgb(0xffffff)).with(TUI_BOLD);
+        for i in 0..data.spans.length() {
+            for j in (i + 1)..data.spans.length() {
+                let a = data.spans.get(i);
+                let b = data.spans.get(j);
+                if !TuiTimelineData::overlap(a, b, lane) { continue; }
+                let from = if a.start > b.start { a.start } else { b.start };
+                let to = if a.end < b.end { a.end } else { b.end };
+                let start = TuiTimeline::half_of(from, data, chart) / 2;
+                let end = (TuiTimeline::half_of(to, data, chart) + 1) / 2;
+                if end <= start { end = start + 1; }
+                for x in (chart.x + start)..(chart.x + end) {
+                    if x < chart.right() { frame.screen.put(x, y, TUI_TIMELINE_CONFLICT, style); }
+                }
+            }
+        }
+    }
+
+    // A vertical line at the cursor's time and its clock under the lanes.
+    fn draw_cursor(frame: TuiFrame*, area: TuiRect, chart: TuiRect, data: TuiTimelineData*,
+                   state: TuiTimelineState*, colors: TuiTimelineColors) {
+        if state.cursor < data.start || state.cursor >= data.end { return; }
+        let x = chart.x + TuiTimeline::half_of(state.cursor, data, chart) / 2;
+        let line = TuiStyle::plain().with_foreground(colors.cursor).with(TUI_BOLD);
+        frame.screen.put(x, area.y + 2, 0x25BC, line);
+        for y in chart.y..chart.bottom() {
+            if y >= area.bottom() { break; }
+            let cell = frame.screen.cell(x, y);
+            if cell.ch == TUI_TIMELINE_TRACK || (cell.ch == ' ' && cell.style.background.kind() != TUI_COLOR_RGB_KIND) {
+                frame.screen.put(x, y, 0x2503, line.with_background(cell.style.background));
+            } else {
+                frame.screen.put(x, y, cell.ch, cell.style.with(TUI_REVERSE));
+            }
+        }
+        let label_row = chart.bottom();
+        if label_row < area.bottom() {
+            let clock: char[6];
+            TuiTimeline::clock(state.cursor, clock);
+            let label = frame.keep(f"◆ {clock}");
+            let label_x = x - 3;
+            if label_x < chart.x { label_x = chart.x; }
+            if label_x + 7 > area.right() { label_x = area.right() - 7; }
+            frame.screen.text(label_x, label_row, label, line);
+        }
+    }
+}

@@ -1,0 +1,303 @@
+// Colors, styles and the screen as a matrix of cells.
+//
+// `view` draws into a TuiScreen; the renderer compares it with the previous
+// one. A wide character (CJK, emoji) takes two cells: the first
+// holds the rune and the second is left with `ch = 0` (continuation).
+
+import "std/vec.zc"
+import "std/string.zc"
+import "std/utf8.zc"
+import "./tui_text.zc"
+import "./tui_layout.zc"
+
+// The high byte says what the color is; the other three hold its value.
+def TUI_COLOR_DEFAULT_KIND = 0;
+def TUI_COLOR_INDEXED_KIND = 1;
+def TUI_COLOR_RGB_KIND = 2;
+
+@derive(Eq, Copy)
+struct TuiColor {
+    value: u32;
+}
+
+impl TuiColor {
+    // The terminal's own color (none is written).
+    fn default() -> TuiColor { return TuiColor { value: 0 }; }
+    fn is_default(self) -> bool { return self.value == 0; }
+    // One color from the 256 palette: 0-15 are the 16 basic colors.
+    fn indexed(index: u8) -> TuiColor {
+        return TuiColor { value: ((u32)TUI_COLOR_INDEXED_KIND << 24) | (u32)index };
+    }
+    // Truecolor: 0xrrggbb.
+    fn rgb(hex: u32) -> TuiColor {
+        return TuiColor { value: ((u32)TUI_COLOR_RGB_KIND << 24) | (hex & 0xffffff) };
+    }
+
+    fn kind(self) -> u32 { return self.value >> 24; }
+    fn payload(self) -> u32 { return self.value & 0xffffff; }
+
+    fn black() -> TuiColor { return TuiColor::indexed(0); }
+    fn red() -> TuiColor { return TuiColor::indexed(1); }
+    fn green() -> TuiColor { return TuiColor::indexed(2); }
+    fn yellow() -> TuiColor { return TuiColor::indexed(3); }
+    fn blue() -> TuiColor { return TuiColor::indexed(4); }
+    fn magenta() -> TuiColor { return TuiColor::indexed(5); }
+    fn cyan() -> TuiColor { return TuiColor::indexed(6); }
+    fn white() -> TuiColor { return TuiColor::indexed(7); }
+    fn gray(level: u8) -> TuiColor { return TuiColor::indexed(232 + level); }  // 0..23
+
+    // The color as 0xrrggbb. Palette colors use the usual xterm values.
+    fn to_rgb(self) -> u32 {
+        let kind = self.kind();
+        if kind == TUI_COLOR_RGB_KIND { return self.payload(); }
+        if kind == TUI_COLOR_DEFAULT_KIND { return 0; }
+        let index = (int)self.payload();
+        if index < 16 {
+            let basic: u32[16] = [0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080,
+                                  0x008080, 0xc0c0c0, 0x808080, 0xff0000, 0x00ff00, 0xffff00,
+                                  0x0000ff, 0xff00ff, 0x00ffff, 0xffffff];
+            return basic[index];
+        }
+        if index >= 232 {
+            let level = (u32)(8 + (index - 232) * 10);
+            return (level << 16) | (level << 8) | level;
+        }
+        let cube = index - 16;
+        let steps: u32[6] = [0, 95, 135, 175, 215, 255];
+        return (steps[cube / 36] << 16) | (steps[(cube / 6) % 6] << 8) | steps[cube % 6];
+    }
+
+    // The color `t` of the way from `from` to `to` (0.0 to 1.0), as truecolor.
+    fn blend(from: TuiColor, to: TuiColor, t: f64) -> TuiColor {
+        let k = t;
+        if k < 0.0 { k = 0.0; }
+        if k > 1.0 { k = 1.0; }
+        let a = from.to_rgb();
+        let b = to.to_rgb();
+        let r = TuiColor::mix_channel((a >> 16) & 0xff, (b >> 16) & 0xff, k);
+        let g = TuiColor::mix_channel((a >> 8) & 0xff, (b >> 8) & 0xff, k);
+        let bl = TuiColor::mix_channel(a & 0xff, b & 0xff, k);
+        return TuiColor::rgb((r << 16) | (g << 8) | bl);
+    }
+
+    fn mix_channel(a: u32, b: u32, t: f64) -> u32 {
+        return (u32)((f64)a + ((f64)b - (f64)a) * t + 0.5);
+    }
+
+    // A color along a gradient of three stops: `low` at 0.0, `middle` at 0.5,
+    // `high` at 1.0 (red, amber, green for a meter that is good when full).
+    fn gradient3(low: TuiColor, middle: TuiColor, high: TuiColor, t: f64) -> TuiColor {
+        if t < 0.5 { return TuiColor::blend(low, middle, t * 2.0); }
+        return TuiColor::blend(middle, high, (t - 0.5) * 2.0);
+    }
+
+    // Black or white, whichever reads better on this color as a background.
+    fn contrast(self) -> TuiColor {
+        let c = self.to_rgb();
+        let luminance = 299 * ((c >> 16) & 0xff) + 587 * ((c >> 8) & 0xff) + 114 * (c & 0xff);
+        if luminance > 140000 { return TuiColor::rgb(0x101010); }
+        return TuiColor::rgb(0xf5f5f5);
+    }
+}
+
+def TUI_BOLD: u8 = 1;
+def TUI_DIM: u8 = 2;
+def TUI_ITALIC: u8 = 4;
+def TUI_UNDERLINE: u8 = 8;
+def TUI_STRIKE: u8 = 16;
+def TUI_REVERSE: u8 = 32;
+
+@derive(Eq, Copy)
+struct TuiStyle {
+    foreground: TuiColor;
+    background: TuiColor;
+    attributes: u8;
+}
+
+impl TuiStyle {
+    fn plain() -> TuiStyle { return TuiStyle {}; }
+
+    fn with_foreground(self, color: TuiColor) -> TuiStyle {
+        let style = *self;
+        style.foreground = color;
+        return style;
+    }
+    fn with_background(self, color: TuiColor) -> TuiStyle {
+        let style = *self;
+        style.background = color;
+        return style;
+    }
+    fn with(self, attributes: u8) -> TuiStyle {
+        let style = *self;
+        style.attributes = style.attributes | attributes;
+        return style;
+    }
+    fn has(self, attribute: u8) -> bool { return (self.attributes & attribute) != 0; }
+}
+
+@derive(Eq, Copy)
+struct TuiCell {
+    ch: rune;          // 0: the right half of a wide character
+    style: TuiStyle;
+}
+
+impl TuiCell {
+    fn blank() -> TuiCell { return TuiCell { ch: ' ' }; }
+    fn is_continuation(self) -> bool { return self.ch == 0; }
+}
+
+struct TuiScreen {
+    width: int;
+    height: int;
+    cells: Vec<TuiCell>;
+}
+
+impl TuiScreen {
+    fn new(width: int, height: int) -> TuiScreen {
+        let screen = TuiScreen { width: 0, height: 0, cells: Vec<TuiCell>::new() };
+        screen.resize(width, height);
+        return screen;
+    }
+
+    fn resize(self, width: int, height: int) {
+        self.width = TuiRect::clamp(width);
+        self.height = TuiRect::clamp(height);
+        self.cells.clear();
+        for _ in 0..(self.width * self.height) { self.cells.push(TuiCell::blank()); }
+    }
+
+    fn area(self) -> TuiRect { return TuiRect::new(0, 0, self.width, self.height); }
+
+    fn clear(self) {
+        for i in 0..self.cells.length() { self.cells.set(i, TuiCell::blank()); }
+    }
+
+    fn index(self, x: int, y: int) -> usize { return (usize)(y * self.width + x); }
+
+    fn cell(self, x: int, y: int) -> TuiCell {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height { return TuiCell::blank(); }
+        return self.cells.get(self.index(x, y));
+    }
+
+    // Puts a rune in a cell. A wide character that does not fit in the last
+    // column is drawn as a space. If it overwrites half of another wide
+    // character, the other half is left blank. Runes of width 0
+    // (combining) are not stored.
+    fn put(self, x: int, y: int, ch: rune, style: TuiStyle) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height { return; }
+        let w = TuiText::rune_width(ch);
+        if w == 0 { return; }
+        if w == 2 && x + 1 >= self.width {
+            self.put(x, y, ' ', style);
+            return;
+        }
+        self.break_wide_at(x, y);
+        if w == 2 { self.break_wide_at(x + 1, y); }
+        // A style without a background keeps the one already there: text over
+        // a panel or a gradient takes its color. `clear` resets it.
+        let drawn = style;
+        if style.background.is_default() { drawn.background = self.cells.get(self.index(x, y)).style.background; }
+        self.cells.set(self.index(x, y), TuiCell { ch: ch, style: drawn });
+        if w == 2 { self.cells.set(self.index(x + 1, y), TuiCell { ch: 0, style: drawn }); }
+    }
+
+    // Before writing at (x, y): if there is half of a wide character there, the
+    // other half is left blank, with its style.
+    fn break_wide_at(self, x: int, y: int) {
+        let here = self.cells.get(self.index(x, y));
+        if here.is_continuation() && x > 0 {
+            let left = self.cells.get(self.index(x - 1, y));
+            self.cells.set(self.index(x - 1, y), TuiCell { ch: ' ', style: left.style });
+        } else if !here.is_continuation() && x + 1 < self.width
+                  && self.cells.get(self.index(x + 1, y)).is_continuation() {
+            self.cells.set(self.index(x + 1, y), TuiCell { ch: ' ', style: here.style });
+        }
+    }
+
+    fn fill(self, area: TuiRect, ch: rune, style: TuiStyle) {
+        let clipped = area.intersect(self.area());
+        for y in clipped.y..clipped.bottom() {
+            for x in clipped.x..clipped.right() { self.put(x, y, ch, style); }
+        }
+    }
+
+    // Changes the style of cells without touching their characters (highlighting a row).
+    fn restyle(self, area: TuiRect, style: TuiStyle) {
+        let clipped = area.intersect(self.area());
+        for y in clipped.y..clipped.bottom() {
+            for x in clipped.x..clipped.right() {
+                let i = self.index(x, y);
+                let cell = self.cells.get(i);
+                self.cells.set(i, TuiCell { ch: cell.ch, style: style });
+            }
+        }
+    }
+
+    // Writes a line of text from (x, y), clipped to the screen.
+    // Returns the cells it took.
+    fn text(self, x: int, y: int, text: char*, style: TuiStyle) -> int {
+        return self.text_in(self.area(), x, y, text, style);
+    }
+
+    // Same, clipped to `area`. A '\n' ends the line.
+    fn text_in(self, area: TuiRect, x: int, y: int, text: char*, style: TuiStyle) -> int {
+        return self.bytes_in(area, x, y, text, strlen(text), style);
+    }
+
+    // Writes `length` bytes of `text` (a span from `TuiText::wrap`).
+    fn bytes_in(self, area: TuiRect, x: int, y: int, text: char*, length: usize, style: TuiStyle) -> int {
+        if y < area.y || y >= area.bottom() { return 0; }
+        let column = x;
+        let index: usize = 0;
+        while index < length && column < area.right() {
+            let used: usize = 0;
+            let r = TuiText::rune_at(text, length, index, &used);
+            if r == '\n' { break; }
+            let w = TuiText::rune_width(r);
+            if column + w > area.right() { break; }
+            if column >= area.x { self.put(column, y, r, style); }
+            column += w;
+            index += used;
+        }
+        return column - x;
+    }
+
+    // The screen as text, one line per row: for tests and for the
+    // agent mode. Styles are lost.
+    fn to_text(self) -> String {
+        let out = String::new("");
+        let buffer: char[5];
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let cell = self.cells.get(self.index(x, y));
+                if cell.is_continuation() { continue; }
+                let n = Utf8::encode(cell.ch, buffer);
+                buffer[n] = 0;
+                out.append_c(buffer);
+            }
+            out.append_c("\n");
+        }
+        return out;
+    }
+
+    // A row as text, without the trailing spaces.
+    fn row_text(self, y: int) -> String {
+        let out = String::new("");
+        let buffer: char[5];
+        let pending_spaces = 0;
+        for x in 0..self.width {
+            let cell = self.cell(x, y);
+            if cell.is_continuation() { continue; }
+            if cell.ch == ' ' {
+                pending_spaces += 1;
+                continue;
+            }
+            for _ in 0..pending_spaces { out.append_c(" "); }
+            pending_spaces = 0;
+            let n = Utf8::encode(cell.ch, buffer);
+            buffer[n] = 0;
+            out.append_c(buffer);
+        }
+        return out;
+    }
+}

@@ -1,0 +1,82 @@
+import "../src/tui_renderer.zc"
+
+fn contains(haystack: String*, needle: char*) -> bool { return haystack.contains_str(needle); }
+
+test "the first frame is written in full" {
+    let renderer = TuiRenderer::new(TuiColorDepth::Palette256);
+    let screen = TuiScreen::new(3, 1);
+    screen.text(0, 0, "abc", TuiStyle::plain());
+    let bytes = renderer.render(&screen).to_string();
+    assert(contains(&bytes, TUI_BEGIN_SYNCHRONIZED), "synchronized output");
+    assert(contains(&bytes, TUI_CLEAR_SCREEN), "clears");
+    assert(contains(&bytes, "\x1b[1;1Habc"), "whole row");
+    assert(contains(&bytes, TUI_END_SYNCHRONIZED), "closes");
+}
+
+test "no changes writes nothing" {
+    let renderer = TuiRenderer::new(TuiColorDepth::Palette256);
+    let screen = TuiScreen::new(3, 2);
+    screen.text(0, 0, "abc", TuiStyle::plain());
+    renderer.render(&screen);
+    assert(renderer.render(&screen).length() == 0, "empty");
+}
+
+test "only the span that changed" {
+    let renderer = TuiRenderer::new(TuiColorDepth::Palette256);
+    let screen = TuiScreen::new(6, 2);
+    screen.text(0, 0, "abcdef", TuiStyle::plain());
+    screen.text(0, 1, "uvwxyz", TuiStyle::plain());
+    renderer.render(&screen);
+    screen.put(2, 1, 'W', TuiStyle::plain());
+    screen.put(3, 1, 'X', TuiStyle::plain());
+    let bytes = renderer.render(&screen).to_string();
+    assert(contains(&bytes, "\x1b[2;3HWX"), "moves the cursor and writes two cells");
+    assert(!contains(&bytes, "abc"), "the first row is not touched");
+    assert(!contains(&bytes, TUI_CLEAR_SCREEN), "does not clear");
+}
+
+test "the style is written when it changes" {
+    let renderer = TuiRenderer::new(TuiColorDepth::Palette256);
+    let screen = TuiScreen::new(4, 1);
+    let red = TuiStyle::plain().with_foreground(TuiColor::red()).with(TUI_BOLD);
+    screen.text(0, 0, "ab", red);
+    screen.text(2, 0, "cd", TuiStyle::plain());
+    let bytes = renderer.render(&screen).to_string();
+    assert(contains(&bytes, "\x1b[0;1;31mab\x1b[0mcd"), "red bold and back to normal");
+}
+
+test "colors by depth" {
+    let screen = TuiScreen::new(1, 1);
+    screen.put(0, 0, 'x', TuiStyle::plain().with_background(TuiColor::rgb(0xff0000)));
+    let truecolor = TuiRenderer::new(TuiColorDepth::TrueColor);
+    let full = truecolor.render(&screen).to_string();
+    assert(contains(&full, "48;2;255;0;0m"), "truecolor");
+    let palette = TuiRenderer::new(TuiColorDepth::Palette256);
+    let reduced = palette.render(&screen).to_string();
+    assert(contains(&reduced, "48;5;196m"), "256 cube");
+    let basic = TuiRenderer::new(TuiColorDepth::Basic16);
+    let basic_bytes = basic.render(&screen).to_string();
+    assert(contains(&basic_bytes, ";101m"), "bright red");
+    let mono = TuiRenderer::new(TuiColorDepth::Monochrome);
+    let mono_bytes = mono.render(&screen).to_string();
+    assert(contains(&mono_bytes, "\x1b[0mx"), "no color");
+}
+
+test "a changed wide character is rewritten from its head" {
+    let renderer = TuiRenderer::new(TuiColorDepth::Palette256);
+    let screen = TuiScreen::new(4, 1);
+    screen.text(0, 0, "ab中", TuiStyle::plain());
+    renderer.render(&screen);
+    screen.text(2, 0, "文", TuiStyle::plain());
+    let bytes = renderer.render(&screen).to_string();
+    assert(contains(&bytes, "\x1b[1;3H文"), "from column 3");
+}
+
+test "a size change writes everything" {
+    let renderer = TuiRenderer::new(TuiColorDepth::Palette256);
+    let screen = TuiScreen::new(3, 1);
+    renderer.render(&screen);
+    screen.resize(4, 1);
+    let bytes = renderer.render(&screen).to_string();
+    assert(contains(&bytes, TUI_CLEAR_SCREEN), "clears");
+}

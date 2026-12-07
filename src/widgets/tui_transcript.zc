@@ -1,0 +1,113 @@
+// A conversation log: entries with a speaker and a text, one under another,
+// with vertical scroll. With a `TuiScrollState::following()` state it keeps
+// the newest entry in view, like a chat, until the user scrolls up; End (or
+// scrolling back to the bottom) follows again.
+//
+// The entries are built by the caller every frame. The last one can be
+// typing: `typing_to(bytes)` shows only its first bytes (from
+// `TuiTypewriter::visible_bytes`), with a cursor, and the lines it has not
+// reached yet take no room, so the log scrolls as the text grows.
+
+import "std/vec.zc"
+import "./tui_scroll.zc"
+import "./tui_typewriter.zc"
+
+@derive(Copy)
+struct TuiTranscriptEntry {
+    speaker: char*;
+    text: char*;
+    speaker_style: TuiStyle;
+    text_style: TuiStyle;
+    typing: bool;
+    shown: usize;      // bytes of `text` that show while typing
+}
+
+impl TuiTranscriptEntry {
+    fn new(speaker: char*, text: char*, speaker_style: TuiStyle, text_style: TuiStyle) -> TuiTranscriptEntry {
+        return TuiTranscriptEntry { speaker: speaker, text: text, speaker_style: speaker_style,
+                                    text_style: text_style, typing: false, shown: 0 };
+    }
+
+    // Shows only the first `bytes` of the text, with a cursor after them.
+    fn typing_to(self, bytes: usize) -> TuiTranscriptEntry {
+        let entry = *self;
+        entry.typing = bytes < strlen(entry.text);
+        entry.shown = bytes;
+        return entry;
+    }
+}
+
+// One row of the laid out log: a wrapped piece of an entry, or a blank row
+// between entries (`entry` = -1).
+@derive(Copy)
+struct TuiTranscriptLine {
+    entry: int;
+    start: usize;
+    length: usize;
+    first: bool;       // the entry's first row: the speaker is drawn on it
+}
+
+struct TuiTranscript {}
+
+impl TuiTranscript {
+    // The rows of the log for a text column of `width` cells.
+    fn layout(entries: Vec<TuiTranscriptEntry>*, width: int) -> Vec<TuiTranscriptLine> {
+        let lines = Vec<TuiTranscriptLine>::new();
+        for i in 0..entries.length() {
+            let entry = entries.get(i);
+            if i > 0 { lines.push(TuiTranscriptLine { entry: -1, start: 0, length: 0, first: false }); }
+            let wrapped = TuiText::wrap(entry.text, width);
+            for l in 0..wrapped.length() {
+                let span = wrapped.get(l);
+                // While typing, the rows the text has not reached take no room.
+                if entry.typing && l > 0 && span.start > entry.shown { break; }
+                lines.push(TuiTranscriptLine { entry: (int)i, start: span.start, length: span.length, first: l == 0 });
+            }
+        }
+        return lines;
+    }
+
+    // Speakers take `speaker_width` columns on the left. When the log does
+    // not fit, the last column is the scroll bar.
+    fn draw(frame: TuiFrame*, area: TuiRect, entries: Vec<TuiTranscriptEntry>*, speaker_width: int,
+            state: TuiScrollState*, cursor: TuiColor) {
+        if area.is_empty() { return; }
+        let text_width = area.width - speaker_width;
+        if text_width < 2 { return; }
+        text_width -= TuiScrollArea::bar_width((int)TuiTranscript::layout(entries, text_width).length(), area);
+        let lines = TuiTranscript::layout(entries, text_width);
+        let content = TuiScrollArea::draw(frame, area, (int)lines.length(), state);
+        let text_x = content.x + speaker_width;
+        let text_area = TuiRect::new(text_x, content.y, text_width, content.height);
+
+        for index in state.offset..state.end() {
+            let line = lines.get((usize)index);
+            if line.entry < 0 { continue; }
+            let entry = entries.get((usize)line.entry);
+            let y = content.y + index - state.offset;
+            if line.first {
+                TuiDraw::text_ellipsis(frame, TuiRect::new(content.x, y, speaker_width - 1, 1), content.x, y,
+                                       entry.speaker, entry.speaker_style);
+            }
+            let shown = line.length;
+            if entry.typing {
+                let span = TuiSpan { start: line.start, length: line.length };
+                shown = TuiTypewriter::shown_in_span(span, entry.shown);
+            }
+            let used = frame.screen.bytes_in(text_area, text_x, y, entry.text + line.start, shown, entry.text_style);
+            // The rows of a typing entry stop where the text has got to, so its
+            // last row is where the cursor goes.
+            let is_last_row = index + 1 >= state.total || lines.get((usize)(index + 1)).entry != line.entry;
+            if entry.typing && is_last_row {
+                frame.screen.put(text_x + used, y, 0x2588, TuiStyle::plain().with_foreground(cursor));
+            }
+        }
+
+        // Scrolled up in a following log: say that newer rows wait below.
+        if state.sticky && !state.follow {
+            let more = " ▼ more ";
+            let style = TuiStyle::plain().with_background(cursor).with_foreground(cursor.contrast()).with(TUI_BOLD);
+            frame.screen.text(content.right() - TuiText::width(more), content.bottom() - 1, more, style);
+        }
+    }
+}

@@ -1,0 +1,81 @@
+// Bars and sparklines: one value and its history, in a row of cells.
+//
+// A bar has an eighth of a cell of precision (▏ ▎ ▍ ▌ ▋ ▊ ▉ █). Slots are
+// whole segments (▰ ▱), for counts such as time slots left in a day.
+
+import "./tui_box.zc"
+
+struct TuiMeter {}
+
+impl TuiMeter {
+    // The block that fills `eighths` (1 to 7) of a cell from the left.
+    fn partial_block(eighths: int) -> rune {
+        let blocks: rune[8] = [' ', 0x258F, 0x258E, 0x258D, 0x258C, 0x258B, 0x258A, 0x2589];
+        if eighths <= 0 { return ' '; }
+        if eighths >= 8 { return 0x2588; }
+        return blocks[eighths];
+    }
+
+    fn clamp01(value: f64) -> f64 {
+        if value < 0.0 { return 0.0; }
+        if value > 1.0 { return 1.0; }
+        return value;
+    }
+
+    // A bar of one color on `area`'s first row, filled to `fraction` (0 to 1),
+    // over a track of `track` color.
+    fn bar(frame: TuiFrame*, area: TuiRect, fraction: f64, color: TuiColor, track: TuiColor) {
+        TuiMeter::gradient_bar(frame, area, fraction, color, color, track);
+    }
+
+    // A bar whose color goes from `from` at the left end to `to` at the right
+    // end: the more it fills, the more of the gradient shows.
+    fn gradient_bar(frame: TuiFrame*, area: TuiRect, fraction: f64, from: TuiColor, to: TuiColor, track: TuiColor) {
+        if area.is_empty() { return; }
+        let width = area.width;
+        let total = (int)(TuiMeter::clamp01(fraction) * (f64)(width * 8) + 0.5);
+        for i in 0..width {
+            let t = if width > 1 { (f64)i / (f64)(width - 1) } else { 0.0 };
+            let color = TuiColor::blend(from, to, t);
+            let eighths = total - i * 8;
+            let style = TuiStyle::plain().with_foreground(color).with_background(track);
+            frame.screen.put(area.x + i, area.y, TuiMeter::partial_block(eighths), style);
+        }
+    }
+
+    // `filled` of `total` segments, separated by a space when they fit.
+    fn slots(frame: TuiFrame*, area: TuiRect, filled: int, total: int, on: TuiColor, off: TuiColor) {
+        if area.is_empty() { return; }
+        let spaced = total * 2 - 1 <= area.width;
+        let x = area.x;
+        for i in 0..total {
+            if x >= area.right() { break; }
+            let lit = i < filled;
+            let style = TuiStyle::plain().with_foreground(if lit { on } else { off });
+            if lit { style = style.with(TUI_BOLD); }
+            frame.screen.put(x, area.y, if lit { 0x25B0 } else { 0x25B1 }, style);
+            x += if spaced { 2 } else { 1 };
+        }
+    }
+
+    // The last values that fit, one cell each (▁ to █), scaled between their
+    // minimum and maximum. Each bar takes its color from its height.
+    fn sparkline(frame: TuiFrame*, area: TuiRect, values: f64*, count: int, low: TuiColor, high: TuiColor) {
+        if area.is_empty() || count <= 0 { return; }
+        let shown = if count < area.width { count } else { area.width };
+        let first = count - shown;
+        let min = values[first];
+        let max = values[first];
+        for i in first..count {
+            if values[i] < min { min = values[i]; }
+            if values[i] > max { max = values[i]; }
+        }
+        let range = max - min;
+        for i in 0..shown {
+            let t = if range > 0.0 { (values[first + i] - min) / range } else { 0.5 };
+            let level = (int)(t * 7.0 + 0.5);
+            let style = TuiStyle::plain().with_foreground(TuiColor::blend(low, high, t));
+            frame.screen.put(area.x + i, area.y, (rune)(0x2581 + level), style);
+        }
+    }
+}

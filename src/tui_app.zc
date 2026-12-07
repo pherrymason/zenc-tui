@@ -1,0 +1,244 @@
+// An app's loop and its harness without a terminal.
+//
+// An app keeps its state and implements TuiApp: `key` changes the state with
+// a key and `view` draws the whole screen from the state. Both
+// receive the TuiFrame, which carries the screen, the frame time and an arena
+// for texts that live for one frame only (the row labels).
+
+import "std/arena.zc"
+import "std/time.zc"
+import "./tui_keys.zc"
+import "./tui_cells.zc"
+import "./tui_renderer.zc"
+import "./tui_terminal.zc"
+import "./tui_theme.zc"
+
+def TUI_FRAME_ARENA_BYTES = 1048576;
+def TUI_ESCAPE_WAIT_MS = 25;    // how long to wait for the rest of a sequence after an ESC
+def TUI_IDLE_POLL_MS = 100;     // no keys or animation: how often the size is checked
+def TUI_INPUT_BYTES = 512;
+
+struct TuiFrame {
+    screen: TuiScreen;
+    theme: TuiTheme;      // the styles widgets draw with
+    arena: Arena;
+    now_ms: u64;          // the frame time, for toasts and animations
+    delta_ms: u64;        // since the previous frame
+    quit_requested: bool;
+    wake_in_ms: int;      // -1: no other frame is needed until the next key
+}
+
+impl TuiFrame {
+    fn new(width: int, height: int) -> TuiFrame {
+        return TuiFrame {
+            screen: TuiScreen::new(width, height),
+            theme: TuiTheme::default(),
+            arena: Arena::new(TUI_FRAME_ARENA_BYTES),
+            now_ms: 0,
+            delta_ms: 0,
+            quit_requested: false,
+            wake_in_ms: -1,
+        };
+    }
+
+    fn area(self) -> TuiRect { return self.screen.area(); }
+
+    fn quit(self) { self.quit_requested = true; }
+
+    // Asks for another frame within `ms` even if no key arrives (a toast
+    // that expires). If asked several times, the nearest wins.
+    fn wake_in(self, ms: int) {
+        if ms < 0 { return; }
+        if self.wake_in_ms < 0 || ms < self.wake_in_ms { self.wake_in_ms = ms; }
+    }
+
+    // Copies a text into the frame's arena. It is needed for everything that is
+    // built with f"...": each f"..." writes into its own static buffer,
+    // so two rows built at the same place in the code would overwrite each other.
+    fn keep(self, text: char*) -> char* {
+        let length = strlen(text);
+        let copy: char* = (char*)self.arena.alloc_bytes(length + 1);
+        if copy == NULL { panic("TuiFrame::keep: the frame arena is full"); }
+        memcpy(copy, text, length + 1);
+        return copy;
+    }
+
+    // At the end of the frame: the texts from `keep` stop being valid.
+    fn end(self) {
+        self.arena.reset();
+        self.wake_in_ms = -1;
+    }
+}
+
+trait TuiApp {
+    fn key(self, frame: TuiFrame*, key: TuiKey);
+    fn view(self, frame: TuiFrame*);
+}
+
+// Keys read that do not yet form a whole key.
+struct TuiInput {
+    buffer: u8[512];
+    length: usize;
+}
+
+impl TuiInput {
+    // Reads what is available and adds it to the buffer.
+    fn fill(self) -> bool {
+        let room = TUI_INPUT_BYTES - (int)self.length;
+        if room <= 0 { return false; }
+        let n = TuiTerminal::read(&self.buffer[self.length], room);
+        self.length += (usize)n;
+        return n > 0;
+    }
+
+    // The next key in the buffer. If there is a partial sequence, it waits a
+    // moment for the rest to arrive; if it does not, it is decoded as it is.
+    fn next(self) -> TuiKey {
+        while self.length > 0 {
+            let decoded = TuiKeyDecoder::decode(self.buffer, self.length, false);
+            if decoded.consumed == 0 {
+                if TuiTerminal::wait_input(TUI_ESCAPE_WAIT_MS) && self.fill() { continue; }
+                decoded = TuiKeyDecoder::decode(self.buffer, self.length, true);
+            }
+            self.drop_front(decoded.consumed);
+            if decoded.key != TuiKey::None { return decoded.key; }
+        }
+        return TuiKey::None;
+    }
+
+    fn drop_front(self, n: usize) {
+        if n >= self.length {
+            self.length = 0;
+            return;
+        }
+        memmove(self.buffer, &self.buffer[n], self.length - n);
+        self.length -= n;
+    }
+}
+
+struct Tui {}
+
+impl Tui {
+    // Runs the app full screen until it asks to exit (or Ctrl-C).
+    // `fps` > 0 draws that many frames per second (animations); with 0
+    // it draws only when a key arrives, when the size changes, or when the
+    // app asks with `frame.wake_in`. False if stdin is not a terminal.
+    fn run(app: TuiApp, fps: int = 0) -> bool {
+        if !TuiTerminal::enter_raw() { return false; }
+        TuiTerminal::write_str(TUI_ENTER_ALTERNATE_SCREEN);
+        TuiTerminal::write_str(TUI_HIDE_CURSOR);
+
+        let (columns, rows) = TuiTerminal::size();
+        let frame = TuiFrame::new(columns, rows);
+        let renderer = TuiRenderer::new(TuiColorDepth::detect());
+        let input = TuiInput { length: 0 };
+        let start = Time::now();
+        let last = start;
+        let wake_at: u64 = 0;     // 0: none requested
+        let draw = true;
+
+        while !frame.quit_requested {
+            if draw {
+                let now = Time::now();
+                frame.now_ms = now - start;
+                frame.delta_ms = now - last;
+                last = now;
+                frame.screen.clear();
+                app.view(&frame);
+                let output = renderer.render(&frame.screen);
+                TuiTerminal::write(output.data(), output.length());
+                wake_at = 0;
+                if frame.wake_in_ms >= 0 { wake_at = now + (u64)frame.wake_in_ms; }
+                frame.end();
+                draw = false;
+            }
+
+            let timeout = TUI_IDLE_POLL_MS;
+            if fps > 0 { timeout = 1000 / fps; }
+            if wake_at > 0 {
+                let now = Time::now();
+                let until = if wake_at > now { (int)(wake_at - now) } else { 0 };
+                if until < timeout { timeout = until; }
+            }
+
+            if TuiTerminal::wait_input(timeout) && input.fill() {
+                let key = input.next();
+                while key != TuiKey::None {
+                    if key.is_interrupt() {
+                        frame.quit();
+                        break;
+                    }
+                    app.key(&frame, key);
+                    draw = true;
+                    key = input.next();
+                }
+            }
+
+            let (new_columns, new_rows) = TuiTerminal::size();
+            if new_columns != frame.screen.width || new_rows != frame.screen.height {
+                frame.screen.resize(new_columns, new_rows);
+                renderer.invalidate();
+                draw = true;
+            }
+            if fps > 0 { draw = true; }
+            if wake_at > 0 && Time::now() >= wake_at { draw = true; }
+        }
+
+        TuiTerminal::write_str(TUI_RESET_STYLE);
+        TuiTerminal::write_str(TUI_SHOW_CURSOR);
+        TuiTerminal::write_str(TUI_LEAVE_ALTERNATE_SCREEN);
+        TuiTerminal::leave_raw();
+        return true;
+    }
+}
+
+// The app without a terminal: press keys, advance the clock and read the screen
+// as text. For tests and, later, for an agent mode.
+struct TuiHarness {
+    frame: TuiFrame;
+}
+
+impl TuiHarness {
+    fn new(width: int, height: int) -> TuiHarness {
+        return TuiHarness { frame: TuiFrame::new(width, height) };
+    }
+
+    fn press(self, app: TuiApp, key: TuiKey) { app.key(&self.frame, key); }
+
+    // Types a text as if it were typed, rune by rune.
+    fn type_text(self, app: TuiApp, text: char*) {
+        let length = strlen(text);
+        let index: usize = 0;
+        while index < length {
+            let used: usize = 0;
+            let r = TuiText::rune_at(text, length, index, &used);
+            app.key(&self.frame, TuiKey::Char(r));
+            index += used;
+        }
+    }
+
+    fn advance(self, ms: u64) {
+        self.frame.delta_ms = ms;
+        self.frame.now_ms += ms;
+    }
+
+    // Draws a frame and returns it as text.
+    fn draw(self, app: TuiApp) -> String {
+        self.frame.screen.clear();
+        app.view(&self.frame);
+        let text = self.frame.screen.to_text();
+        self.frame.end();
+        return text;
+    }
+
+    // Draws a frame and returns one row, without trailing spaces.
+    fn draw_row(self, app: TuiApp, y: int) -> String {
+        self.frame.screen.clear();
+        app.view(&self.frame);
+        let text = self.frame.screen.row_text(y);
+        self.frame.end();
+        return text;
+    }
+
+    fn screen(self) -> TuiScreen* { return &self.frame.screen; }
+}

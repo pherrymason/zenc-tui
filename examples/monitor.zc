@@ -1,0 +1,282 @@
+// A system monitor with made-up numbers: CPU cores, memory, network, a heat
+// strip of requests by hour and a process list. The values glide to new
+// readings twice a second instead of jumping.
+//
+//   zc run -w examples/monitor.zc -o build/monitor
+//
+// Up/Down pick a process, k ends it, p pauses the readings, q quits.
+
+import "std/io.zc"
+import "../src/tui.zc"
+
+def CORES = 8;
+def HISTORY = 48;
+def PROCESS_COUNT = 9;
+def MEMORY_GB = 32.0;
+def READING_MS = 500;
+
+struct Monitor {
+    core_target: f64[8];
+    core_shown: f64[8];
+    memory_target: f64;
+    memory_shown: f64;
+    download: f64[48];      // MB/s, oldest first
+    upload: f64[48];
+    requests: f64[24];      // 0..1 by hour
+    process_names: char*[9];
+    process_cpu: f64[9];
+    process_alive: bool[9];
+    processes: TuiListState;
+    paused: bool;
+    next_reading_ms: u64;
+    seed: u32;
+    toast: TuiToast;
+}
+
+impl Monitor {
+    // A small linear congruential generator: enough for a demo.
+    fn random(self) -> f64 {
+        self.seed = self.seed * 1664525 + 1013904223;
+        return (f64)((self.seed >> 8) & 0xffff) / 65535.0;
+    }
+
+    fn clamp(value: f64, low: f64, high: f64) -> f64 {
+        if value < low { return low; }
+        if value > high { return high; }
+        return value;
+    }
+
+    // New readings: each value takes a random step from where it is.
+    fn read(self) {
+        for i in 0..CORES {
+            self.core_target[i] = Monitor::clamp(self.core_target[i] + (self.random() - 0.5) * 0.5, 0.03, 0.99);
+        }
+        self.memory_target = Monitor::clamp(self.memory_target + (self.random() - 0.5) * 0.06, 0.2, 0.95);
+        for i in 0..(HISTORY - 1) {
+            self.download[i] = self.download[i + 1];
+            self.upload[i] = self.upload[i + 1];
+        }
+        let last = self.download[HISTORY - 2];
+        self.download[HISTORY - 1] = Monitor::clamp(last + (self.random() - 0.45) * 30.0, 2.0, 120.0);
+        self.upload[HISTORY - 1] = Monitor::clamp(self.upload[HISTORY - 2] + (self.random() - 0.5) * 8.0, 0.5, 40.0);
+        for i in 0..PROCESS_COUNT {
+            if self.process_alive[i] {
+                self.process_cpu[i] = Monitor::clamp(self.process_cpu[i] + (self.random() - 0.5) * 12.0, 0.1, 99.0);
+            }
+        }
+    }
+
+    // Moves the shown values toward the readings. True while something moves.
+    fn glide(self, delta_ms: u64) -> bool {
+        let k = Monitor::clamp((f64)delta_ms * 0.01, 0.0, 1.0);
+        let moving = false;
+        for i in 0..CORES {
+            let gap = self.core_target[i] - self.core_shown[i];
+            if gap > 0.002 || gap < -0.002 { self.core_shown[i] += gap * k; moving = true; }
+            else { self.core_shown[i] = self.core_target[i]; }
+        }
+        let gap = self.memory_target - self.memory_shown;
+        if gap > 0.002 || gap < -0.002 { self.memory_shown += gap * k; moving = true; }
+        else { self.memory_shown = self.memory_target; }
+        return moving;
+    }
+
+    fn load_color(load: f64) -> TuiColor {
+        return TuiColor::gradient3(TuiColor::rgb(0x06d6a0), TuiColor::rgb(0xffd166), TuiColor::rgb(0xef476f), load);
+    }
+
+    fn panel(frame: TuiFrame*, area: TuiRect, title: char*, color: u32) -> TuiRect {
+        let saved = frame.theme.border_chars;
+        frame.theme.border_chars = TuiBorder::rounded();
+        frame.theme.title = TuiStyle::plain().with_foreground(TuiColor::rgb(color)).with(TUI_BOLD);
+        let inside = TuiDraw::box(frame, area, title, TuiStyle::plain().with_foreground(TuiColor::rgb(color)));
+        frame.theme.border_chars = saved;
+        return inside.inset_xy(1, 0);
+    }
+
+    fn draw_cpu(self, frame: TuiFrame*, area: TuiRect) {
+        let inner = Monitor::panel(frame, area, " CPU ", 0x4cc9f0);
+        let label = TuiStyle::plain().with_foreground(TuiColor::rgb(0x8d99ae));
+        for i in 0..CORES {
+            let y = inner.y + i;
+            if y >= inner.bottom() { break; }
+            let load = self.core_shown[i];
+            let color = Monitor::load_color(load);
+            frame.screen.text(inner.x, y, frame.keep(f"core {i}"), label);
+            TuiMeter::gradient_bar(frame, TuiRect::new(inner.x + 8, y, inner.width - 14, 1), load,
+                                   TuiColor::rgb(0x06d6a0), color, TuiColor::rgb(0x1f2233));
+            TuiDraw::text_right(frame, inner, y, frame.keep(f"{(int)(load * 100.0 + 0.5)}%"),
+                                TuiStyle::plain().with_foreground(color).with(TUI_BOLD));
+        }
+    }
+
+    fn draw_memory(self, frame: TuiFrame*, area: TuiRect) {
+        let inner = Monitor::panel(frame, area, " MEMORY ", 0xb5179e);
+        let used = self.memory_shown * MEMORY_GB;
+        let tenths = (int)(used * 10.0 + 0.5);
+        frame.screen.text(inner.x, inner.y, frame.keep(f"{tenths / 10}.{tenths % 10} GB"),
+                          TuiStyle::plain().with_foreground(TuiColor::rgb(0xf72585)).with(TUI_BOLD));
+        frame.screen.text(inner.x + 10, inner.y, frame.keep(f"of {(int)MEMORY_GB} GB"),
+                          TuiStyle::plain().with_foreground(TuiColor::rgb(0x5c677d)));
+        TuiMeter::gradient_bar(frame, TuiRect::new(inner.x, inner.y + 1, inner.width, 1), self.memory_shown,
+                               TuiColor::rgb(0x7209b7), TuiColor::rgb(0xf72585), TuiColor::rgb(0x1f2233));
+        frame.screen.text(inner.x, inner.y + 3, "swap", TuiStyle::plain().with_foreground(TuiColor::rgb(0x8d99ae)));
+        let swap = (int)(self.memory_shown * 10.0) - 4;
+        TuiMeter::slots(frame, TuiRect::new(inner.x + 8, inner.y + 3, inner.width - 8, 1), if swap < 0 { 0 } else { swap }, 8,
+                        TuiColor::rgb(0xffd166), TuiColor::rgb(0x3d405b));
+    }
+
+    fn draw_network(self, frame: TuiFrame*, area: TuiRect) {
+        let inner = Monitor::panel(frame, area, " NETWORK ", 0x06d6a0);
+        let down = self.download[HISTORY - 1];
+        let up = self.upload[HISTORY - 1];
+        frame.screen.text(inner.x, inner.y, frame.keep(f"▼ {(int)down} MB/s"),
+                          TuiStyle::plain().with_foreground(TuiColor::rgb(0x4cc9f0)).with(TUI_BOLD));
+        TuiMeter::sparkline(frame, TuiRect::new(inner.x, inner.y + 1, inner.width, 1), self.download, HISTORY,
+                            TuiColor::rgb(0x3a0ca3), TuiColor::rgb(0x4cc9f0));
+        frame.screen.text(inner.x, inner.y + 3, frame.keep(f"▲ {(int)up} MB/s"),
+                          TuiStyle::plain().with_foreground(TuiColor::rgb(0xff9f1c)).with(TUI_BOLD));
+        TuiMeter::sparkline(frame, TuiRect::new(inner.x, inner.y + 4, inner.width, 1), self.upload, HISTORY,
+                            TuiColor::rgb(0x9d0208), TuiColor::rgb(0xffba08));
+    }
+
+    fn draw_requests(self, frame: TuiFrame*, area: TuiRect) {
+        let inner = Monitor::panel(frame, area, " REQUESTS BY HOUR ", 0xffd166);
+        let cell = inner.width / 24;
+        if cell < 1 { cell = 1; }
+        for h in 0..24 {
+            let x = inner.x + h * cell;
+            let color = TuiColor::gradient3(TuiColor::rgb(0x03045e), TuiColor::rgb(0xb5179e), TuiColor::rgb(0xffd60a), self.requests[h]);
+            frame.screen.fill(TuiRect::new(x, inner.y, cell, 2), ' ', TuiStyle::plain().with_background(color));
+            if h % 6 == 0 {
+                frame.screen.text(x, inner.y + 2, frame.keep(f"{h}h"), TuiStyle::plain().with_foreground(TuiColor::rgb(0x8d99ae)));
+            }
+        }
+    }
+
+    fn rows(self, frame: TuiFrame*) -> Vec<TuiRow> {
+        let rows = Vec<TuiRow>::new();
+        rows.push(TuiRow::header("RUNNING"));
+        for i in 0..PROCESS_COUNT {
+            if !self.process_alive[i] { continue; }
+            let tenths = (int)(self.process_cpu[i] * 10.0 + 0.5);
+            rows.push(TuiRow::item(self.process_names[i], i).with_suffix(frame.keep(f"{tenths / 10}.{tenths % 10}%")));
+        }
+        rows.push(TuiRow::header("ENDED"));
+        for i in 0..PROCESS_COUNT {
+            if !self.process_alive[i] { rows.push(TuiRow::item(self.process_names[i], i).dimmed().struck_out()); }
+        }
+        return rows;
+    }
+
+    fn draw_processes(self, frame: TuiFrame*, area: TuiRect) {
+        let inner = Monitor::panel(frame, area, " PROCESSES ", 0xff9f1c);
+        frame.theme.selected = TuiStyle::plain().with_background(TuiColor::rgb(0xff9f1c)).with_foreground(TuiColor::rgb(0x101010)).with(TUI_BOLD);
+        frame.theme.header = TuiStyle::plain().with_foreground(TuiColor::rgb(0xffd166)).with(TUI_BOLD);
+        let rows = self.rows(frame);
+        TuiList::draw(frame, inner, &rows, &self.processes, true);
+    }
+
+    fn draw_header(self, frame: TuiFrame*, area: TuiRect) {
+        TuiDraw::gradient_fill(frame, area, TuiColor::rgb(0x0077b6), TuiColor::rgb(0x06d6a0));
+        let white = TuiStyle::plain().with_foreground(TuiColor::rgb(0xffffff)).with(TUI_BOLD);
+        let x = area.x + 2;
+        x += frame.screen.text(x, area.y, "SYSTEM MONITOR", white);
+        frame.screen.text(x, area.y, "  ·  build-server-02", TuiStyle::plain().with_foreground(TuiColor::rgb(0xcaf0f8)));
+        let seconds = (int)(frame.now_ms / 1000) + 3 * 86400 + 4 * 3600 + 17 * 60;
+        let uptime = frame.keep(f"up {seconds / 86400}d {(seconds / 3600) % 24}h {(seconds / 60) % 60}m ");
+        let state = if self.paused { "PAUSED   " } else { "" };
+        let right = frame.keep(f"{state}{uptime}");
+        frame.screen.text(area.right() - TuiText::width(right) - 1, area.y, right, white);
+    }
+
+    fn draw_footer(self, frame: TuiFrame*, area: TuiRect) {
+        let cap = TuiColor::rgb(0x3d405b);
+        let text = TuiColor::rgb(0x8d99ae);
+        let x = area.x + 1;
+        x += TuiDraw::key_hint(frame, x, area.y, "↑↓", "process", cap, text);
+        x += TuiDraw::key_hint(frame, x, area.y, "k", "end it", TuiColor::rgb(0xef476f), text);
+        x += TuiDraw::key_hint(frame, x, area.y, "p", if self.paused { "resume" } else { "pause" }, TuiColor::rgb(0xffd166), text);
+        TuiDraw::key_hint(frame, x, area.y, "q", "quit", cap, text);
+    }
+}
+
+impl TuiApp for Monitor {
+    fn key(self, frame: TuiFrame*, key: TuiKey) {
+        let rows = self.rows(frame);
+        if self.processes.handle(&rows, key) { return; }
+        match key {
+            TuiKey::Char(c) => {
+                if c == 'q' { frame.quit(); }
+                if c == 'p' { self.paused = !self.paused; }
+                if c == 'k' {
+                    let process = self.processes.selected_value_or(&rows, -1);
+                    if process < 0 { return; }
+                    if !self.process_alive[process] {
+                        self.process_alive[process] = true;
+                        frame.theme.toast = TuiStyle::plain().with_background(TuiColor::rgb(0x06d6a0)).with_foreground(TuiColor::rgb(0x101010)).with(TUI_BOLD);
+                        self.toast.show(frame, frame.keep(f"Restarted {self.process_names[process]}"), 2000);
+                        return;
+                    }
+                    self.process_alive[process] = false;
+                    frame.theme.toast = TuiStyle::plain().with_background(TuiColor::rgb(0xef476f)).with_foreground(TuiColor::rgb(0xffffff)).with(TUI_BOLD);
+                    self.toast.show(frame, frame.keep(f"Ended {self.process_names[process]} (k again restarts it)"), 2000);
+                }
+            },
+            _ => {},
+        }
+    }
+
+    fn view(self, frame: TuiFrame*) {
+        if !self.paused && frame.now_ms >= self.next_reading_ms {
+            self.read();
+            self.next_reading_ms = frame.now_ms + READING_MS;
+        }
+        if self.glide(frame.delta_ms) { frame.wake_in(16); }
+        else if !self.paused { frame.wake_in(READING_MS); }
+
+        let (header, rest) = frame.area().take_top(1);
+        let (footer, body) = rest.take_bottom(1);
+        let content = body.inset_xy(1, 1);
+        let (left, right) = content.take_left(content.width / 2);
+        let (cpu, below_cpu) = left.take_top(CORES + 2);
+        let (memory, below_memory) = below_cpu.take_top(6);
+        let requests = below_memory.take_top(5).0;
+        let right_side = right.inset_xy(1, 0);
+        let (network, below_network) = right_side.take_top(7);
+        self.draw_header(frame, header);
+        self.draw_cpu(frame, cpu);
+        self.draw_memory(frame, memory);
+        self.draw_requests(frame, requests);
+        self.draw_network(frame, network);
+        self.draw_processes(frame, below_network.take_top(PROCESS_COUNT + 4).0);
+        self.draw_footer(frame, footer);
+        self.toast.draw(frame, TuiRect::new(right.x, footer.y, right.width, 1));
+    }
+}
+
+fn main() {
+    let monitor = Monitor {
+        core_target: [0.35, 0.62, 0.18, 0.81, 0.44, 0.27, 0.93, 0.12],
+        core_shown: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        memory_target: 0.58,
+        memory_shown: 0.0,
+        process_names: ["compiler", "database", "web-server", "indexer", "backup", "cache", "scheduler", "mail-queue", "metrics"],
+        process_cpu: [64.2, 31.5, 22.8, 17.3, 9.6, 6.1, 3.4, 1.9, 0.8],
+        process_alive: [true, true, true, true, true, true, true, true, true],
+        processes: TuiListState::tracking_value(),
+        paused: false,
+        next_reading_ms: 0,
+        seed: 20261207,
+        toast: TuiToast::new(),
+    };
+    for i in 0..HISTORY {
+        monitor.download[i] = 40.0 + monitor.random() * 50.0;
+        monitor.upload[i] = 5.0 + monitor.random() * 15.0;
+    }
+    for h in 0..24 {
+        let busy = if h >= 9 && h <= 18 { 0.55 } else { 0.05 };
+        monitor.requests[h] = busy + monitor.random() * 0.4;
+    }
+    if !Tui::run(&monitor) { println("monitor needs an interactive terminal."); }
+}

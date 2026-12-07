@@ -1,0 +1,190 @@
+// Keys and their decoder: terminal bytes → TuiKey.
+//
+// `TuiKeyDecoder::decode` is a pure function over a buffer: it does not read from
+// stdin, so it is tested with tables of sequences. The app loop passes it what
+// it has read and says whether the buffer is complete (nothing else arrived
+// in 25 ms): only then is a lone ESC the Escape key and not the start of a
+// sequence.
+
+import "std/utf8.zc"
+
+@derive(Eq, Copy)
+enum TuiKey {
+    None,
+    Char(rune),   // text: a letter, a digit, a symbol, already decoded from UTF-8
+    Ctrl(rune),   // Ctrl+letter, in lowercase: Ctrl-C is Ctrl('c')
+    Alt(rune),    // ESC followed by a letter
+    Enter,
+    Tab,
+    BackTab,      // Shift+Tab
+    Backspace,
+    Escape,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    Function(u8), // F1..F12
+}
+
+impl TuiKey {
+    // Ctrl-C: the default exit, because ISIG is off.
+    fn is_interrupt(self) -> bool { return *self == TuiKey::Ctrl('c'); }
+
+    // The letter of a text key, or 0.
+    fn char_value(self) -> rune {
+        match *self {
+            TuiKey::Char(r) => { return r; },
+            _ => { return 0; },
+        }
+    }
+}
+
+// Result of decoding the start of a buffer.
+@derive(Copy)
+struct TuiDecoded {
+    key: TuiKey;
+    consumed: usize;   // 0: more bytes are needed to know which key it is
+}
+
+struct TuiKeyDecoder {}
+
+impl TuiKeyDecoder {
+    // Decodes the first key in `data`. With `complete` false and a partial
+    // sequence, it returns `consumed = 0`: more bytes must be waited for.
+    // A sequence that is not recognized is consumed whole and gives `TuiKey::None`.
+    fn decode(data: u8*, length: usize, complete: bool) -> TuiDecoded {
+        if length == 0 { return TuiDecoded { key: TuiKey::None, consumed: 0 }; }
+        let first = data[0];
+
+        if first == 0x1b { return TuiKeyDecoder::decode_escape(data, length, complete); }
+        if first == 13 || first == 10 { return TuiKeyDecoder::one(TuiKey::Enter); }
+        if first == 9 { return TuiKeyDecoder::one(TuiKey::Tab); }
+        if first == 127 || first == 8 { return TuiKeyDecoder::one(TuiKey::Backspace); }
+        if first == 0 { return TuiKeyDecoder::one(TuiKey::Ctrl(' ')); }
+        if first < 32 { return TuiKeyDecoder::one(TuiKey::Ctrl((rune)(first + 96))); }
+
+        let needed = Utf8::seq_len(first);
+        if needed == 0 { return TuiKeyDecoder::one(TuiKey::None); }
+        if length < needed {
+            if complete { return TuiDecoded { key: TuiKey::None, consumed: length }; }
+            return TuiDecoded { key: TuiKey::None, consumed: 0 };
+        }
+        let used: usize = 0;
+        let r = Utf8::decode((char*)data, length, &used);
+        if used == 0 { return TuiKeyDecoder::one(TuiKey::None); }
+        return TuiDecoded { key: TuiKey::Char(r), consumed: used };
+    }
+
+    fn one(key: TuiKey) -> TuiDecoded { return TuiDecoded { key: key, consumed: 1 }; }
+
+    fn decode_escape(data: u8*, length: usize, complete: bool) -> TuiDecoded {
+        if length == 1 {
+            if complete { return TuiKeyDecoder::one(TuiKey::Escape); }
+            return TuiDecoded { key: TuiKey::None, consumed: 0 };
+        }
+        let second = data[1];
+        if second == '[' { return TuiKeyDecoder::decode_csi(data, length, complete); }
+        if second == 'O' {
+            if length < 3 {
+                if complete { return TuiDecoded { key: TuiKey::Alt('O'), consumed: 2 }; }
+                return TuiDecoded { key: TuiKey::None, consumed: 0 };
+            }
+            return TuiDecoded { key: TuiKeyDecoder::ss3_key(data[2]), consumed: 3 };
+        }
+        if second == 0x1b { return TuiKeyDecoder::one(TuiKey::Escape); }
+        if second >= 32 && second < 127 {
+            return TuiDecoded { key: TuiKey::Alt((rune)second), consumed: 2 };
+        }
+        return TuiKeyDecoder::one(TuiKey::Escape);
+    }
+
+    // ESC [ parameters, then a final byte. The parameters are digits and ';';
+    // the final byte is between 0x40 and 0x7e. Modifiers (ESC [ 1 ; 5 A) are ignored.
+    fn decode_csi(data: u8*, length: usize, complete: bool) -> TuiDecoded {
+        let i: usize = 2;
+        let first_number = 0;
+        let in_first = true;
+        while i < length {
+            let b = data[i];
+            if b >= 0x40 && b <= 0x7e {
+                return TuiDecoded { key: TuiKeyDecoder::csi_key(b, first_number), consumed: i + 1 };
+            }
+            if b >= '0' && b <= '9' {
+                if in_first { first_number = first_number * 10 + (int)(b - '0'); }
+            } else if b == ';' {
+                in_first = false;
+            } else if b < 0x20 || b > 0x3f {
+                // Not a valid CSI sequence: what was read is discarded.
+                return TuiDecoded { key: TuiKey::None, consumed: i };
+            }
+            i += 1;
+        }
+        if complete { return TuiDecoded { key: TuiKey::None, consumed: length }; }
+        return TuiDecoded { key: TuiKey::None, consumed: 0 };
+    }
+
+    fn csi_key(final_byte: u8, number: int) -> TuiKey {
+        match final_byte {
+            'A' => { return TuiKey::Up; },
+            'B' => { return TuiKey::Down; },
+            'C' => { return TuiKey::Right; },
+            'D' => { return TuiKey::Left; },
+            'H' => { return TuiKey::Home; },
+            'F' => { return TuiKey::End; },
+            'Z' => { return TuiKey::BackTab; },
+            'P' => { return TuiKey::Function(1); },
+            'Q' => { return TuiKey::Function(2); },
+            'S' => { return TuiKey::Function(4); },
+            '~' => { return TuiKeyDecoder::tilde_key(number); },
+            _ => { return TuiKey::None; },
+        }
+    }
+
+    // ESC [ n ~
+    fn tilde_key(number: int) -> TuiKey {
+        match number {
+            1 || 7 => { return TuiKey::Home; },
+            2 => { return TuiKey::Insert; },
+            3 => { return TuiKey::Delete; },
+            4 || 8 => { return TuiKey::End; },
+            5 => { return TuiKey::PageUp; },
+            6 => { return TuiKey::PageDown; },
+            11 => { return TuiKey::Function(1); },
+            12 => { return TuiKey::Function(2); },
+            13 => { return TuiKey::Function(3); },
+            14 => { return TuiKey::Function(4); },
+            15 => { return TuiKey::Function(5); },
+            17 => { return TuiKey::Function(6); },
+            18 => { return TuiKey::Function(7); },
+            19 => { return TuiKey::Function(8); },
+            20 => { return TuiKey::Function(9); },
+            21 => { return TuiKey::Function(10); },
+            23 => { return TuiKey::Function(11); },
+            24 => { return TuiKey::Function(12); },
+            _ => { return TuiKey::None; },
+        }
+    }
+
+    // ESC O x: arrow keys in application mode, and F1-F4.
+    fn ss3_key(b: u8) -> TuiKey {
+        match b {
+            'A' => { return TuiKey::Up; },
+            'B' => { return TuiKey::Down; },
+            'C' => { return TuiKey::Right; },
+            'D' => { return TuiKey::Left; },
+            'H' => { return TuiKey::Home; },
+            'F' => { return TuiKey::End; },
+            'P' => { return TuiKey::Function(1); },
+            'Q' => { return TuiKey::Function(2); },
+            'R' => { return TuiKey::Function(3); },
+            'S' => { return TuiKey::Function(4); },
+            _ => { return TuiKey::None; },
+        }
+    }
+}

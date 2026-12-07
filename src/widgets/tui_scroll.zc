@@ -1,0 +1,165 @@
+// Vertical scroll, shared by every widget whose content can be taller than
+// its view: the text view, the transcript and the list keep a TuiScrollState
+// and draw through TuiScrollArea, so they scroll, follow and show the bar in
+// the same way.
+//
+// For any other content, TuiScrollArea::draw lays the state out for `total`
+// rows, draws the bar and returns the area left for the content; the caller
+// then draws only rows `state.offset` to `state.end()` (there are no closures
+// to hand it a body):
+//
+//     let content = TuiScrollArea::draw(frame, area, total, &state);
+//     for row in state.offset..state.end() {
+//         draw_row(frame, content.row(row - state.offset), row);
+//     }
+
+import "./tui_box.zc"
+
+struct TuiScrollState {
+    offset: int;        // first row in view
+    total: int;         // rows of content at the last layout
+    page: int;          // rows in view at the last layout
+    sticky: bool;       // follows the end while it is at the end (a log, a chat)
+    follow: bool;       // at the end right now, with `sticky`
+}
+
+impl TuiScrollState {
+    fn new() -> TuiScrollState {
+        return TuiScrollState { offset: 0, total: 0, page: 1, sticky: false, follow: false };
+    }
+
+    // A view that keeps the newest row in sight, like a log: scrolling up
+    // stops it until the view is back at the end.
+    fn following() -> TuiScrollState {
+        let state = TuiScrollState::new();
+        state.sticky = true;
+        state.follow = true;
+        return state;
+    }
+
+    fn max_offset(self) -> int {
+        let max = self.total - self.page;
+        if max < 0 { return 0; }
+        return max;
+    }
+
+    // One past the last row in view.
+    fn end(self) -> int {
+        let end = self.offset + self.page;
+        if end > self.total { return self.total; }
+        return end;
+    }
+
+    fn can_scroll_up(self) -> bool { return self.offset > 0; }
+    fn can_scroll_down(self) -> bool { return self.offset < self.max_offset(); }
+    fn overflows(self) -> bool { return self.total > self.page; }
+
+    // Sets the size of the content and of the view, then keeps the offset
+    // valid (and at the end, if it follows). The widgets call it every frame.
+    fn layout(self, total: int, page: int) {
+        self.total = total;
+        self.page = if page < 1 { 1 } else { page };
+        if self.sticky && self.follow { self.offset = self.max_offset(); }
+        self.clamp();
+    }
+
+    fn clamp(self) {
+        if self.offset > self.max_offset() { self.offset = self.max_offset(); }
+        if self.offset < 0 { self.offset = 0; }
+        if self.sticky { self.follow = self.offset >= self.max_offset(); }
+    }
+
+    fn scroll_by(self, rows: int) {
+        self.offset += rows;
+        self.clamp();
+    }
+
+    fn scroll_to_start(self) {
+        self.offset = 0;
+        self.clamp();
+    }
+
+    // To the end; a following view keeps following from there.
+    fn scroll_to_end(self) {
+        self.offset = self.max_offset();
+        if self.sticky { self.follow = true; }
+    }
+
+    // Scrolls as little as needed so that row `index` is in view.
+    fn reveal(self, index: int) {
+        if index < self.offset { self.offset = index; }
+        if index >= self.offset + self.page { self.offset = index - self.page + 1; }
+        self.clamp();
+    }
+
+    // Arrows by a row, PageUp/PageDown by a page less one row, Home/End to
+    // the ends. True if the key scrolled.
+    fn handle(self, key: TuiKey) -> bool {
+        let page = if self.page > 1 { self.page - 1 } else { 1 };
+        match key {
+            TuiKey::Up => { self.scroll_by(-1); return true; },
+            TuiKey::Down => { self.scroll_by(1); return true; },
+            TuiKey::PageUp => { self.scroll_by(-page); return true; },
+            TuiKey::PageDown => { self.scroll_by(page); return true; },
+            TuiKey::Home => { self.scroll_to_start(); return true; },
+            TuiKey::End => { self.scroll_to_end(); return true; },
+            _ => { return false; },
+        }
+    }
+}
+
+def TUI_SCROLL_TRACK: rune = 0x2502;  // │
+def TUI_SCROLL_THUMB: rune = 0x2503;  // ┃
+
+struct TuiScrollArea {}
+
+impl TuiScrollArea {
+    // Lays out `state` for `total` rows in `area`. When they do not fit, the
+    // last column becomes the scroll bar, with a blank column before it, and
+    // the area returned is that much narrower; when they fit, the whole area
+    // is returned.
+    fn draw(frame: TuiFrame*, area: TuiRect, total: int, state: TuiScrollState*) -> TuiRect {
+        state.layout(total, area.height);
+        let taken = TuiScrollArea::bar_width(total, area);
+        if taken == 0 { return area; }
+        let (bar, content) = area.take_right(taken);
+        TuiScrollArea::draw_bar(frame, TuiRect::new(bar.right() - 1, bar.y, 1, bar.height), state);
+        return content;
+    }
+
+    // The columns `draw` takes for the bar: 0 when `total` rows fit in the
+    // area, 2 (gap and bar) when they do not, 1 in a very narrow area. A widget
+    // that wraps its text to the width it gets asks this first.
+    fn bar_width(total: int, area: TuiRect) -> int {
+        if total <= area.height || area.width < 2 { return 0; }
+        if area.width < 6 { return 1; }
+        return 2;
+    }
+
+    // A track the height of `bar`, with the thumb on it.
+    fn draw_bar(frame: TuiFrame*, bar: TuiRect, state: TuiScrollState*) {
+        for i in 0..bar.height {
+            frame.screen.put(bar.x, bar.y + i, TUI_SCROLL_TRACK, frame.theme.scroll_track);
+        }
+        TuiScrollArea::draw_thumb(frame, bar, state);
+    }
+
+    // Only the thumb, as tall as the share of the content in view and placed
+    // where the view is, when the content overflows. Drawn over a vertical
+    // border, the border is the track: a list beside a separator, or text in a
+    // box, scrolls without giving up a column. The caller lays out `state`
+    // for the area first.
+    fn draw_thumb(frame: TuiFrame*, bar: TuiRect, state: TuiScrollState*) {
+        let height = bar.height;
+        if height <= 0 || !state.overflows() { return; }
+        let thumb = height * state.page / state.total;
+        if thumb < 1 { thumb = 1; }
+        if thumb > height { thumb = height; }
+        let room = height - thumb;
+        let max = state.max_offset();
+        let top = (room * state.offset + max / 2) / max;
+        for i in top..top + thumb {
+            frame.screen.put(bar.x, bar.y + i, TUI_SCROLL_THUMB, frame.theme.scroll_thumb);
+        }
+    }
+}

@@ -1,0 +1,74 @@
+// Styles the widgets draw with. An app changes `frame.theme` to restyle every
+// widget at once. The defaults: the selected row is
+// black on white, panels and dialogs are dark grays.
+
+import "./tui_cells.zc"
+
+// Characters of a box border.
+@derive(Copy)
+struct TuiBorder {
+    top_left: rune;
+    top_right: rune;
+    bottom_left: rune;
+    bottom_right: rune;
+    horizontal: rune;
+    vertical: rune;
+}
+
+impl TuiBorder {
+    // Plain ASCII: works in any terminal.
+    fn ascii() -> TuiBorder {
+        return TuiBorder { top_left: '+', top_right: '+', bottom_left: '+', bottom_right: '+',
+                           horizontal: '-', vertical: '|' };
+    }
+    fn line() -> TuiBorder {
+        return TuiBorder { top_left: 0x250C, top_right: 0x2510, bottom_left: 0x2514,
+                           bottom_right: 0x2518, horizontal: 0x2500, vertical: 0x2502 };
+    }
+    fn rounded() -> TuiBorder {
+        return TuiBorder { top_left: 0x256D, top_right: 0x256E, bottom_left: 0x2570,
+                           bottom_right: 0x256F, horizontal: 0x2500, vertical: 0x2502 };
+    }
+}
+
+@derive(Copy)
+struct TuiTheme {
+    text: TuiStyle;
+    muted: TuiStyle;              // secondary text: suffixes, hints
+    header: TuiStyle;             // section headers in a list
+    dimmed: TuiStyle;             // rows that can be selected but are not available
+    selected: TuiStyle;           // the selected row of the focused widget
+    selected_unfocused: TuiStyle; // the selected row of a widget without focus
+    title: TuiStyle;              // box and dialog titles
+    border: TuiStyle;
+    border_chars: TuiBorder;
+    panel: TuiStyle;              // side panels
+    dialog: TuiStyle;
+    dialog_shadow: TuiStyle;
+    toast: TuiStyle;
+    scroll_track: TuiStyle;       // the scroll bar's track
+    scroll_thumb: TuiStyle;       // the part of the bar that shows the view
+}
+
+impl TuiTheme {
+    fn default() -> TuiTheme {
+        let plain = TuiStyle::plain();
+        return TuiTheme {
+            text: plain,
+            muted: plain.with(TUI_DIM),
+            header: plain.with(TUI_BOLD),
+            dimmed: plain.with(TUI_DIM),
+            selected: plain.with_foreground(TuiColor::black()).with_background(TuiColor::white()),
+            selected_unfocused: plain.with(TUI_REVERSE).with(TUI_DIM),
+            title: plain.with(TUI_BOLD),
+            border: plain,
+            border_chars: TuiBorder::line(),
+            panel: plain.with_foreground(TuiColor::white()).with_background(TuiColor::indexed(238)),
+            dialog: plain.with_foreground(TuiColor::white()).with_background(TuiColor::indexed(236)),
+            dialog_shadow: plain.with_background(TuiColor::indexed(232)),
+            toast: plain.with_foreground(TuiColor::black()).with_background(TuiColor::indexed(229)),
+            scroll_track: plain.with_foreground(TuiColor::indexed(238)),
+            scroll_thumb: plain.with_foreground(TuiColor::indexed(250)),
+        };
+    }
+}

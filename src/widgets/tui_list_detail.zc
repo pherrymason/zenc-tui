@@ -1,0 +1,70 @@
+// A list with the selected row's detail beside it. The detail shows without
+// opening the row. When the detail does not fit, Up and Down scroll it before
+// moving to the next row, so everything can be read with the same keys.
+
+import "./tui_list.zc"
+import "./tui_text_view.zc"
+
+struct TuiListDetailState {
+    list: TuiListState;
+    detail: TuiScrollState;
+    shown: int;              // the row whose detail is drawn (resets the scroll on change)
+}
+
+impl TuiListDetailState {
+    fn new() -> TuiListDetailState {
+        return TuiListDetailState { list: TuiListState::new(), detail: TuiScrollState::new(), shown: -1 };
+    }
+
+    fn handle(self, rows: Vec<TuiRow>*, key: TuiKey) -> bool {
+        match key {
+            TuiKey::Down => {
+                if self.detail.can_scroll_down() {
+                    self.detail.scroll_by(1);
+                    return true;
+                }
+            },
+            TuiKey::Up => {
+                if self.detail.can_scroll_up() {
+                    self.detail.scroll_by(-1);
+                    return true;
+                }
+            },
+            _ => {},
+        }
+        return self.list.handle(rows, key);
+    }
+}
+
+struct TuiListDetail {}
+
+impl TuiListDetail {
+    // The list takes `list_width` columns on the left, then a vertical line,
+    // then the detail with its title. When the list does not fit, the line is
+    // its scroll bar.
+    fn draw(frame: TuiFrame*, area: TuiRect, rows: Vec<TuiRow>*, list_width: int,
+            detail_title: char*, state: TuiListDetailState*) {
+        if area.is_empty() { return; }
+        let (list_area, rest) = area.take_left(list_width);
+        let (line, detail_area) = rest.take_left(1);
+        TuiList::draw_rows(frame, list_area, rows, &state.list, true);
+        for y in line.y..line.bottom() {
+            frame.screen.put(line.x, y, frame.theme.border_chars.vertical, frame.theme.border);
+        }
+        TuiScrollArea::draw_thumb(frame, line, &state.list.scroll);
+        let row = state.list.selected_row(rows);
+        if row.is_none() { return; }
+        if state.list.selected != state.shown {
+            state.shown = state.list.selected;
+            state.detail.scroll_to_start();
+        }
+        let inner = detail_area.inset_xy(1, 0);
+        let body = inner;
+        if detail_title != NULL && detail_title[0] != 0 {
+            let (title_row, below) = inner.take_top(2);
+            TuiDraw::text_ellipsis(frame, title_row, title_row.x, title_row.y, detail_title, frame.theme.title);
+            body = below;
+        }
+        TuiTextView::draw(frame, body, row.unwrap().detail, frame.theme.text, &state.detail);
+    }
+}

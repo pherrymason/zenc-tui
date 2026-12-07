@@ -1,0 +1,96 @@
+// A list whose rows are built from the state every frame. The stock of each
+// fruit changes on its own every second while the list is open, and the
+// selection stays on the same fruit. Enter sells one, q quits.
+//
+//   zc run -w examples/fruits.zc -o build/fruits
+
+import "std/io.zc"
+import "../src/tui.zc"
+
+def FRUIT_COUNT = 5;
+def RESTOCK_MS: u64 = 1000;
+
+struct Shop {
+    names: char*[5];
+    stock: int[5];
+    list: TuiListState;
+    toast: TuiToast;
+    next_restock_ms: u64;
+    turn: int;
+}
+
+impl Shop {
+    // The rows, built from the state. `key` and `view` both use this, so the
+    // row the user picks is always the row on screen. The labels go to the
+    // frame arena: every f"..." here shares one static buffer.
+    fn rows(self, frame: TuiFrame*) -> Vec<TuiRow> {
+        let rows = Vec<TuiRow>::new();
+        rows.push(TuiRow::header("IN STOCK"));
+        for i in 0..FRUIT_COUNT {
+            if self.stock[i] > 0 {
+                rows.push(TuiRow::item(self.names[i], i).with_suffix(frame.keep(f"{self.stock[i]} left")));
+            }
+        }
+        rows.push(TuiRow::header("SOLD OUT"));
+        for i in 0..FRUIT_COUNT {
+            if self.stock[i] == 0 { rows.push(TuiRow::item(self.names[i], i).dimmed()); }
+        }
+        return rows;
+    }
+
+    // Every second one fruit gets two more and another one loses one, so
+    // rows move between the two sections.
+    fn restock(self, frame: TuiFrame*) {
+        while frame.now_ms >= self.next_restock_ms {
+            self.stock[self.turn % FRUIT_COUNT] += 2;
+            let other = (self.turn + 2) % FRUIT_COUNT;
+            if self.stock[other] > 0 { self.stock[other] -= 1; }
+            self.turn += 1;
+            self.next_restock_ms += RESTOCK_MS;
+        }
+        frame.wake_in((int)(self.next_restock_ms - frame.now_ms));
+    }
+}
+
+impl TuiApp for Shop {
+    fn key(self, frame: TuiFrame*, key: TuiKey) {
+        let rows = self.rows(frame);
+        if self.list.handle(&rows, key) { return; }
+        match key {
+            TuiKey::Enter => {
+                let fruit = self.list.selected_value_or(&rows, -1);
+                if fruit < 0 { return; }
+                if self.stock[fruit] == 0 {
+                    self.toast.show(frame, f"No {self.names[fruit]} left", 1500);
+                    return;
+                }
+                self.stock[fruit] -= 1;
+                self.toast.show(frame, f"Sold one {self.names[fruit]}", 1500);
+            },
+            TuiKey::Char(c) => { if c == 'q' { frame.quit(); } },
+            _ => {},
+        }
+    }
+
+    fn view(self, frame: TuiFrame*) {
+        self.restock(frame);
+        let rows = self.rows(frame);
+        let (footer, body) = frame.area().take_bottom(1);
+        let list_area = TuiDraw::box(frame, body.inset_xy(1, 0), "Fruit shop", frame.theme.border);
+        TuiList::draw(frame, list_area, &rows, &self.list, true);
+        frame.screen.text(1, footer.y, "Up/Down move   Enter sell   q quit", frame.theme.muted);
+        self.toast.draw(frame, frame.area());
+    }
+}
+
+fn main() {
+    let shop = Shop {
+        names: ["Apple", "Banana", "Cherry", "Grape", "Mango"],
+        stock: [3, 0, 5, 1, 0],
+        list: TuiListState::tracking_value(),
+        toast: TuiToast::new(),
+        next_restock_ms: RESTOCK_MS,
+        turn: 0,
+    };
+    if !Tui::run(&shop) { println("fruits needs an interactive terminal."); }
+}

@@ -1,0 +1,75 @@
+// A row of tabs. Choosing a tab only changes `selected`; what each tab shows
+// is up to the caller. When the tabs do not fit, the bar scrolls to keep the
+// selected one visible, with marks at the edges.
+
+import "./tui_box.zc"
+
+struct TuiTabsState {
+    selected: int;
+    first: int;    // first tab drawn
+}
+
+impl TuiTabsState {
+    fn new() -> TuiTabsState { return TuiTabsState { selected: 0, first: 0 }; }
+
+    fn select(self, index: int, count: int) {
+        if index < 0 || index >= count { return; }
+        self.selected = index;
+    }
+
+    // Left and Right. True if the key changed the tab.
+    fn handle(self, key: TuiKey, count: int) -> bool {
+        match key {
+            TuiKey::Left => {
+                if self.selected > 0 { self.selected -= 1; return true; }
+                return false;
+            },
+            TuiKey::Right => {
+                if self.selected < count - 1 { self.selected += 1; return true; }
+                return false;
+            },
+            _ => { return false; },
+        }
+    }
+}
+
+struct TuiTabs {}
+
+impl TuiTabs {
+    fn tab_width(label: char*) -> int { return TuiText::width(label) + 2; }
+
+    // Draws the bar on `area`'s first row.
+    fn draw(frame: TuiFrame*, area: TuiRect, labels: char**, count: int, state: TuiTabsState*) {
+        if area.is_empty() || count == 0 { return; }
+        if state.selected >= count { state.selected = count - 1; }
+        let line = area.row(0);
+        // Two columns are kept for the scroll marks.
+        let room = line.width - 2;
+        if state.first > state.selected { state.first = state.selected; }
+        while state.first < state.selected && !TuiTabs::fits(labels, state.first, state.selected, room) {
+            state.first += 1;
+        }
+        let x = line.x + 1;
+        let last_drawn = state.first - 1;
+        for i in state.first..count {
+            let width = TuiTabs::tab_width(labels[i]);
+            if x + width > line.right() - 1 { break; }
+            let style = if i == state.selected { frame.theme.selected } else { frame.theme.muted };
+            frame.screen.text_in(line, x, line.y, " ", style);
+            frame.screen.text_in(line, x + 1, line.y, labels[i], style);
+            frame.screen.text_in(line, x + width - 1, line.y, " ", style);
+            x += width;
+            last_drawn = i;
+        }
+        let marks = frame.theme.muted;
+        if state.first > 0 { frame.screen.put(line.x, line.y, 0x2039, marks); }
+        if last_drawn < count - 1 { frame.screen.put(line.right() - 1, line.y, 0x203A, marks); }
+    }
+
+    // Whether tabs `first`..`last` (included) fit in `room` columns.
+    fn fits(labels: char**, first: int, last: int, room: int) -> bool {
+        let total = 0;
+        for i in first..(last + 1) { total += TuiTabs::tab_width(labels[i]); }
+        return total <= room;
+    }
+}

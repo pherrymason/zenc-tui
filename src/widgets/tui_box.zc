@@ -1,0 +1,86 @@
+// Drawing helpers shared by the widgets: boxes, separators and text cut with
+// an ellipsis.
+
+import "../tui_app.zc"
+
+struct TuiDraw {}
+
+impl TuiDraw {
+    // A border around `area` with an optional title on the top edge. Returns
+    // the area inside the border.
+    fn box(frame: TuiFrame*, area: TuiRect, title: char*, style: TuiStyle) -> TuiRect {
+        if area.width < 2 || area.height < 2 { return TuiRect::new(area.x, area.y, 0, 0); }
+        let chars = frame.theme.border_chars;
+        let screen = &frame.screen;
+        let right = area.right() - 1;
+        let bottom = area.bottom() - 1;
+        for x in (area.x + 1)..right {
+            screen.put(x, area.y, chars.horizontal, style);
+            screen.put(x, bottom, chars.horizontal, style);
+        }
+        for y in (area.y + 1)..bottom {
+            screen.put(area.x, y, chars.vertical, style);
+            screen.put(right, y, chars.vertical, style);
+        }
+        screen.put(area.x, area.y, chars.top_left, style);
+        screen.put(right, area.y, chars.top_right, style);
+        screen.put(area.x, bottom, chars.bottom_left, style);
+        screen.put(right, bottom, chars.bottom_right, style);
+        if title != NULL && title[0] != 0 && area.width > 4 {
+            let title_area = TuiRect::new(area.x + 2, area.y, area.width - 4, 1);
+            let title_style = frame.theme.title;
+            if style.background != TuiColor::default() { title_style = title_style.with_background(style.background); }
+            TuiDraw::text_ellipsis(frame, title_area, title_area.x, area.y, title, title_style);
+        }
+        return area.inset(1);
+    }
+
+    // A horizontal line across `area`'s first row.
+    fn separator(frame: TuiFrame*, area: TuiRect, style: TuiStyle) {
+        for x in area.x..area.right() { frame.screen.put(x, area.y, frame.theme.border_chars.horizontal, style); }
+    }
+
+    // One line of text cut to `area`; if it does not fit, the end is replaced
+    // by "…". Returns the cells used.
+    fn text_ellipsis(frame: TuiFrame*, area: TuiRect, x: int, y: int, text: char*, style: TuiStyle) -> int {
+        let room = area.right() - x;
+        if room <= 0 { return 0; }
+        if TuiText::width(text) <= room { return frame.screen.text_in(area, x, y, text, style); }
+        let fits = TuiText::fit(text, room - 1);
+        let used = frame.screen.bytes_in(area, x, y, text, fits, style);
+        frame.screen.put(x + used, y, 0x2026, style);
+        return used + 1;
+    }
+
+    // Fills `area` with a background that goes from `from` at the left to
+    // `to` at the right. Text drawn on it afterwards with no background of
+    // its own keeps the gradient.
+    fn gradient_fill(frame: TuiFrame*, area: TuiRect, from: TuiColor, to: TuiColor) {
+        for i in 0..area.width {
+            let t = if area.width > 1 { (f64)i / (f64)(area.width - 1) } else { 0.0 };
+            let style = TuiStyle::plain().with_background(TuiColor::blend(from, to, t));
+            for y in area.y..area.bottom() { frame.screen.put(area.x + i, y, ' ', style); }
+        }
+    }
+
+    // A key hint: the key as a key cap, then what it does. Returns the cells
+    // used, including a trailing gap.
+    fn key_hint(frame: TuiFrame*, x: int, y: int, key: char*, action: char*, cap: TuiColor, text: TuiColor) -> int {
+        let cap_style = TuiStyle::plain().with_background(cap).with_foreground(cap.contrast()).with(TUI_BOLD);
+        let used = frame.screen.text(x, y, " ", cap_style);
+        used += frame.screen.text(x + used, y, key, cap_style);
+        used += frame.screen.text(x + used, y, " ", cap_style);
+        used += 1;
+        used += frame.screen.text(x + used, y, action, TuiStyle::plain().with_foreground(text));
+        return used + 3;
+    }
+
+    // Text aligned to the right edge of `area`'s row `y`. Returns its column.
+    fn text_right(frame: TuiFrame*, area: TuiRect, y: int, text: char*, style: TuiStyle) -> int {
+        let width = TuiText::width(text);
+        let x = area.right() - width;
+        if x < area.x { x = area.x; }
+        frame.screen.text_in(area, x, y, text, style);
+        return x;
+    }
+}

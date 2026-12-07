@@ -1,0 +1,90 @@
+// Cell rectangles and how to split them. No layout engine: each screen
+// clips its rectangle with `take_*`, `inset` and `center`.
+//
+// The `take_*` functions always return (the part taken, the rest). A size larger
+// than the rectangle is clipped; widths and heights are never negative.
+
+@derive(Eq, Copy)
+struct TuiRect {
+    x: int;
+    y: int;
+    width: int;
+    height: int;
+}
+
+impl TuiRect {
+    fn new(x: int, y: int, width: int, height: int) -> TuiRect {
+        return TuiRect { x: x, y: y, width: TuiRect::clamp(width), height: TuiRect::clamp(height) };
+    }
+
+    fn clamp(n: int) -> int {
+        if n < 0 { return 0; }
+        return n;
+    }
+
+    fn limit(n: int, max: int) -> int {
+        if n < 0 { return 0; }
+        if n > max { return max; }
+        return n;
+    }
+
+    fn is_empty(self) -> bool { return self.width <= 0 || self.height <= 0; }
+    fn right(self) -> int { return self.x + self.width; }
+    fn bottom(self) -> int { return self.y + self.height; }
+
+    fn contains(self, x: int, y: int) -> bool {
+        return x >= self.x && x < self.right() && y >= self.y && y < self.bottom();
+    }
+
+    // Row `index` of the rectangle, height 1 (empty if out of range).
+    fn row(self, index: int) -> TuiRect {
+        if index < 0 || index >= self.height { return TuiRect::new(self.x, self.y, 0, 0); }
+        return TuiRect::new(self.x, self.y + index, self.width, 1);
+    }
+
+    fn inset(self, n: int) -> TuiRect { return self.inset_xy(n, n); }
+
+    fn inset_xy(self, horizontal: int, vertical: int) -> TuiRect {
+        return TuiRect::new(self.x + horizontal, self.y + vertical,
+                            self.width - 2 * horizontal, self.height - 2 * vertical);
+    }
+
+    fn take_top(self, rows: int) -> (TuiRect, TuiRect) {
+        let n = TuiRect::limit(rows, self.height);
+        return (TuiRect::new(self.x, self.y, self.width, n),
+                TuiRect::new(self.x, self.y + n, self.width, self.height - n));
+    }
+
+    fn take_bottom(self, rows: int) -> (TuiRect, TuiRect) {
+        let n = TuiRect::limit(rows, self.height);
+        return (TuiRect::new(self.x, self.bottom() - n, self.width, n),
+                TuiRect::new(self.x, self.y, self.width, self.height - n));
+    }
+
+    fn take_left(self, columns: int) -> (TuiRect, TuiRect) {
+        let n = TuiRect::limit(columns, self.width);
+        return (TuiRect::new(self.x, self.y, n, self.height),
+                TuiRect::new(self.x + n, self.y, self.width - n, self.height));
+    }
+
+    fn take_right(self, columns: int) -> (TuiRect, TuiRect) {
+        let n = TuiRect::limit(columns, self.width);
+        return (TuiRect::new(self.right() - n, self.y, n, self.height),
+                TuiRect::new(self.x, self.y, self.width - n, self.height));
+    }
+
+    // A `width` x `height` rectangle centered in this one (clipped if it does not fit).
+    fn center(self, width: int, height: int) -> TuiRect {
+        let w = TuiRect::limit(width, self.width);
+        let h = TuiRect::limit(height, self.height);
+        return TuiRect::new(self.x + (self.width - w) / 2, self.y + (self.height - h) / 2, w, h);
+    }
+
+    fn intersect(self, other: TuiRect) -> TuiRect {
+        let left = if self.x > other.x { self.x } else { other.x };
+        let top = if self.y > other.y { self.y } else { other.y };
+        let right = if self.right() < other.right() { self.right() } else { other.right() };
+        let bottom = if self.bottom() < other.bottom() { self.bottom() } else { other.bottom() };
+        return TuiRect::new(left, top, right - left, bottom - top);
+    }
+}

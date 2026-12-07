@@ -1,0 +1,144 @@
+import "std/io.zc"
+import "../src/tui.zc"
+
+fn row_of(harness: TuiHarness*, y: int) -> String { return harness.frame.screen.row_text(y); }
+
+test "colors blend and pick a readable text color" {
+    let mid = TuiColor::blend(TuiColor::rgb(0x000000), TuiColor::rgb(0xffffff), 0.5);
+    assert(mid == TuiColor::rgb(0x808080), "half way");
+    assert(TuiColor::blend(TuiColor::rgb(0x102030), TuiColor::rgb(0xffffff), 0.0) == TuiColor::rgb(0x102030), "start");
+    assert(TuiColor::rgb(0xffff00).contrast() == TuiColor::rgb(0x101010), "dark text on yellow");
+    assert(TuiColor::rgb(0x200040).contrast() == TuiColor::rgb(0xf5f5f5), "light text on purple");
+    assert(TuiColor::indexed(196).to_rgb() == 0xff0000, "palette red");
+}
+
+test "bar fills to an eighth of a cell" {
+    let harness = TuiHarness::new(4, 1);
+    // 4 cells = 32 eighths; 0.5 = 16 eighths = two full cells.
+    TuiMeter::bar(&harness.frame, harness.frame.area(), 0.5, TuiColor::green(), TuiColor::gray(3));
+    assert(harness.frame.screen.cell(1, 0).ch == 0x2588, "full");
+    assert(harness.frame.screen.cell(2, 0).ch == ' ', "empty");
+    harness.frame.screen.clear();
+    // 0.5 + 3/32 = 19 eighths: the third cell has 3 eighths.
+    TuiMeter::bar(&harness.frame, harness.frame.area(), 19.0 / 32.0, TuiColor::green(), TuiColor::gray(3));
+    assert(harness.frame.screen.cell(2, 0).ch == 0x258D, "three eighths");
+    assert(harness.frame.screen.cell(2, 0).style.background == TuiColor::gray(3), "on the track");
+}
+
+test "gradient bar takes its color from the position" {
+    let harness = TuiHarness::new(3, 1);
+    TuiMeter::gradient_bar(&harness.frame, harness.frame.area(), 1.0, TuiColor::rgb(0xff0000),
+                           TuiColor::rgb(0x0000ff), TuiColor::black());
+    assert(harness.frame.screen.cell(0, 0).style.foreground == TuiColor::rgb(0xff0000), "left end");
+    assert(harness.frame.screen.cell(2, 0).style.foreground == TuiColor::rgb(0x0000ff), "right end");
+}
+
+test "slots and sparkline" {
+    let harness = TuiHarness::new(10, 2);
+    TuiMeter::slots(&harness.frame, harness.frame.area(), 2, 4, TuiColor::yellow(), TuiColor::gray(5));
+    let slots = row_of(&harness, 0);
+    assert(slots.eq_str("▰ ▰ ▱ ▱"), "two of four");
+    let values: f64[4] = [1.0, 2.0, 3.0, 8.0];
+    TuiMeter::sparkline(&harness.frame, harness.frame.area().row(1), values, 4, TuiColor::blue(), TuiColor::red());
+    assert(harness.frame.screen.cell(0, 1).ch == 0x2581, "lowest");
+    assert(harness.frame.screen.cell(3, 1).ch == 0x2588, "highest");
+}
+
+fn schedule() -> TuiTimelineData {
+    // 20 cells for 18:00-20:00: six minutes per cell, three per half cell.
+    let data = TuiTimelineData::new(18 * 60, 20 * 60, 60);
+    let ada = data.lane("Ada");
+    let bob = data.lane("Bob");
+    data.span(ada, 18 * 60, 18 * 60 + 33, "Design", TuiColor::rgb(0x9b5de5));
+    data.claim(bob, 18 * 60 + 30, 19 * 60, "Review", TuiColor::rgb(0x2ec4b6));
+    data.span(bob, 18 * 60 + 48, 19 * 60 + 12, "Lunch", TuiColor::rgb(0xc1121f));
+    data.marker(19 * 60 + 30, "launch", TuiColor::rgb(0xff3355));
+    return data;
+}
+
+test "timeline finds spans and conflicts" {
+    let data = schedule();
+    let at = data.spans_at(1, 18 * 60 + 50);
+    assert(at.length() == 2, "Bob is in two meetings at 18:50");
+    assert(data.has_conflict(1), "Bob is double booked");
+    assert(!data.has_conflict(0), "Ada does not");
+}
+
+test "timeline draws half cells, shading, conflicts and markers" {
+    let data = schedule();
+    let state = TuiTimelineState::new(18 * 60, 6);
+    let harness = TuiHarness::new(27, 9);
+    // Names take 6 columns and one more is a gap: the chart starts at x = 7.
+    TuiTimeline::draw(&harness.frame, harness.frame.area(), &data, &state, 6, TuiTimelineColors::default());
+    let screen = harness.screen();
+    // Ada: 18:00-18:33 = 11 half cells: 5 full cells and a left half.
+    assert(screen.cell(7 + 4, 3).style.background == TuiColor::rgb(0x9b5de5), "solid");
+    assert(screen.cell(7 + 5, 3).ch == 0x258C, "left half at the end");
+    // Bob's claim 18:30-19:00 starts at half cell 10 (cell 5) and is shaded.
+    assert(screen.cell(7 + 6, 5).ch == 0x2591 || screen.cell(7 + 6, 5).ch == 'R', "shaded claim");
+    // Overlap 18:48-19:00 = cells 8 and 9.
+    assert(screen.cell(7 + 8, 5).ch == 0x2573, "conflict");
+    assert(screen.cell(7 + 9, 5).ch == 0x2573, "conflict to the end of the overlap");
+    // The launch marker at 19:30 = cell 15, through Ada's lane.
+    assert(screen.cell(7 + 15, 3).ch == 0x2502, "marker line");
+    assert(screen.cell(7 + 15, 0).ch == 0x25BC, "marker head");
+    let names = row_of(&harness, 5);
+    println(harness.frame.screen.to_text().c_str());
+    assert(names.starts_with("  Bob!"), "a lane with a conflict is flagged");
+    let labels = row_of(&harness, 1);
+    assert(labels.contains_str("18:00") && labels.contains_str("19:00"), "hour labels");
+}
+
+test "timeline cursor moves and stays inside the range" {
+    let data = schedule();
+    let state = TuiTimelineState::new(18 * 60, 10);
+    state.handle(TuiKey::Left, &data);
+    assert(state.cursor == 18 * 60, "not before the start");
+    state.handle(TuiKey::PageDown, &data);
+    assert(state.cursor == 19 * 60, "a tick");
+    state.handle(TuiKey::End, &data);
+    assert(state.cursor == 20 * 60 - 1, "the end");
+    state.handle(TuiKey::Down, &data);
+    state.handle(TuiKey::Down, &data);
+    assert(state.lane == 1, "the last lane");
+    let clock: char[6];
+    TuiTimeline::clock(25 * 60 + 5, clock);
+    assert(strcmp(clock, "01:05") == 0, "the clock wraps past midnight");
+}
+
+test "typewriter types with pauses and finishes on demand" {
+    let harness = TuiHarness::new(20, 2);
+    let writer = TuiTypewriter::new(10);    // ten characters a second
+    writer.start(&harness.frame);
+    harness.advance(300);
+    writer.draw(&harness.frame, harness.frame.area(), "Hi. Then more", TuiStyle::plain(), TuiColor::white());
+    let early = row_of(&harness, 0);
+    assert(early.eq_str("Hi.█"), "three characters and the cursor");
+    assert(harness.frame.wake_in_ms == 100, "asks for the next character");
+    harness.frame.end();
+    harness.frame.screen.clear();
+    harness.advance(900);
+    writer.draw(&harness.frame, harness.frame.area(), "Hi. Then more", TuiStyle::plain(), TuiColor::white());
+    let paused = row_of(&harness, 0);
+    assert(paused.eq_str("Hi.█"), "the full stop still pauses");
+    harness.frame.end();
+    harness.frame.screen.clear();
+    writer.finish();
+    writer.draw(&harness.frame, harness.frame.area(), "Hi. Then more", TuiStyle::plain(), TuiColor::white());
+    let whole = row_of(&harness, 0);
+    assert(whole.eq_str("Hi. Then more") && writer.is_done(), "finished");
+}
+
+test "typewriter wraps the whole text from the start" {
+    let harness = TuiHarness::new(6, 2);
+    let writer = TuiTypewriter::new(1000);
+    writer.start(&harness.frame);
+    harness.advance(5);
+    writer.draw(&harness.frame, harness.frame.area(), "ab cdefg", TuiStyle::plain(), TuiColor::white());
+    let first = row_of(&harness, 0);
+    // "cdefg" does not fit after "ab ", so it starts on the second line even
+    // before it is typed. The space where the line breaks takes its time too.
+    assert(first.eq_str("ab"), "first line");
+    let second = row_of(&harness, 1);
+    assert(second.eq_str("cd█"), "the word is typed where it will end up");
+}

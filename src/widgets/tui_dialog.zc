@@ -1,0 +1,99 @@
+// A box over the current screen, of two kinds:
+//
+//   - to read: any key closes it (the report of an action already done);
+//   - with buttons: one must be chosen. Only Enter answers; no other key
+//     closes it, because it is for what cannot be undone.
+//
+// Whether a dialog is open is the caller's state; the dialog only draws and
+// interprets keys. Draw it last in `view`, so it goes over everything else.
+
+import "./tui_box.zc"
+
+def TUI_DIALOG_SIDE_MARGIN = 10;
+def TUI_DIALOG_PADDING = 2;
+
+enum TuiDialogResult {
+    Pending,       // the key did not answer the dialog
+    Closed,        // a reading dialog was closed
+    Chosen(int),   // the index of the chosen button
+}
+
+struct TuiDialogState {
+    chosen: int;
+}
+
+impl TuiDialogState {
+    fn new() -> TuiDialogState { return TuiDialogState { chosen: 0 }; }
+
+    fn handle(self, key: TuiKey, button_count: int) -> TuiDialogResult {
+        if button_count <= 0 {
+            if key == TuiKey::None { return TuiDialogResult::Pending; }
+            return TuiDialogResult::Closed;
+        }
+        match key {
+            TuiKey::Left || TuiKey::BackTab => {
+                if self.chosen > 0 { self.chosen -= 1; }
+                return TuiDialogResult::Pending;
+            },
+            TuiKey::Right || TuiKey::Tab => {
+                if self.chosen < button_count - 1 { self.chosen += 1; }
+                return TuiDialogResult::Pending;
+            },
+            TuiKey::Enter => {
+                let chosen = self.chosen;
+                self.chosen = 0;
+                return TuiDialogResult::Chosen(chosen);
+            },
+            _ => { return TuiDialogResult::Pending; },
+        }
+    }
+}
+
+struct TuiDialog {}
+
+impl TuiDialog {
+    // Centered over the screen, with a shadow. `buttons` may be NULL with
+    // `button_count` 0 for a reading dialog.
+    fn draw(frame: TuiFrame*, title: char*, text: char*, buttons: char**, button_count: int,
+            state: TuiDialogState*) {
+        let screen_area = frame.area();
+        let width = screen_area.width - 2 * TUI_DIALOG_SIDE_MARGIN;
+        if width > 72 { width = 72; }
+        if width < 20 { width = screen_area.width; }
+        let text_width = width - 2 - 2 * TUI_DIALOG_PADDING;
+        let lines = TuiText::wrap(text, text_width);
+        let button_rows = if button_count > 0 { 2 } else { 0 };
+        let height = (int)lines.length() + 4 + button_rows;
+        let box_area = screen_area.center(width, height);
+
+        let style = frame.theme.dialog;
+        let shadow = TuiRect::new(box_area.x + 2, box_area.y + 1, box_area.width, box_area.height);
+        frame.screen.restyle(shadow.intersect(screen_area), frame.theme.dialog_shadow);
+        frame.screen.fill(box_area, ' ', style);
+        let inside = TuiDraw::box(frame, box_area, title, style);
+        let body = inside.inset_xy(TUI_DIALOG_PADDING, 1);
+        for i in 0..(int)lines.length() {
+            let span = lines.get((usize)i);
+            frame.screen.bytes_in(body, body.x, body.y + i, text + span.start, span.length, style);
+        }
+        if button_count > 0 {
+            TuiDialog::draw_buttons(frame, body, body.bottom() - 1, buttons, button_count, state.chosen, style);
+        }
+    }
+
+    // Buttons right-aligned on row `y`, as "[ label ]".
+    fn draw_buttons(frame: TuiFrame*, area: TuiRect, y: int, buttons: char**, count: int,
+                    chosen: int, style: TuiStyle) {
+        let total = 0;
+        for i in 0..count { total += TuiText::width(buttons[i]) + 4 + 1; }
+        let x = area.right() - total + 1;
+        if x < area.x { x = area.x; }
+        for i in 0..count {
+            let button_style = if i == chosen { frame.theme.selected } else { style };
+            x += frame.screen.text_in(area, x, y, "[ ", button_style);
+            x += frame.screen.text_in(area, x, y, buttons[i], button_style);
+            x += frame.screen.text_in(area, x, y, " ]", button_style);
+            x += 1;
+        }
+    }
+}

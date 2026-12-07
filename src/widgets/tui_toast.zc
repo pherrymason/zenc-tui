@@ -1,0 +1,45 @@
+// A short notice that disappears on its own. It keeps its own copy of the
+// message, so the caller can pass a text built with f"...". While it shows,
+// it asks the loop for a frame when it expires, so it goes away without a
+// key press.
+
+import "./tui_box.zc"
+
+def TUI_TOAST_BYTES = 256;
+
+struct TuiToast {
+    message: char[256];
+    until_ms: u64;
+    active: bool;
+}
+
+impl TuiToast {
+    fn new() -> TuiToast { return TuiToast { until_ms: 0, active: false }; }
+
+    fn show(self, frame: TuiFrame*, message: char*, duration_ms: u64) {
+        snprintf(self.message, TUI_TOAST_BYTES, "%s", message);
+        self.until_ms = frame.now_ms + duration_ms;
+        self.active = true;
+    }
+
+    fn hide(self) { self.active = false; }
+
+    fn is_visible(self, frame: TuiFrame*) -> bool {
+        return self.active && frame.now_ms < self.until_ms;
+    }
+
+    // At the top right of `area`.
+    fn draw(self, frame: TuiFrame*, area: TuiRect) {
+        if !self.is_visible(frame) {
+            self.active = false;
+            return;
+        }
+        let width = TuiText::width(self.message) + 2;
+        if width > area.width { width = area.width; }
+        let box_area = TuiRect::new(area.right() - width, area.y, width, 1);
+        frame.screen.fill(box_area, ' ', frame.theme.toast);
+        TuiDraw::text_ellipsis(frame, box_area.inset_xy(1, 0), box_area.x + 1, box_area.y,
+                               self.message, frame.theme.toast);
+        frame.wake_in((int)(self.until_ms - frame.now_ms));
+    }
+}
