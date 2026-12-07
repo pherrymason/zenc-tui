@@ -3,7 +3,7 @@
 # Usage: scripts/run_tests.sh [tests/x_test.zc ...]
 set -u
 cd "$(dirname "$0")/.."
-ZC="${ZC:-../../toolchain/bin/zc}"
+ZC="${ZC:-zc}"
 mkdir -p build/tests
 files=("$@")
 [ ${#files[@]} -eq 0 ] && files=(tests/*_test.zc)

@@ -1,5 +1,5 @@
-ZC ?= ../../toolchain/bin/zc
-EXAMPLES = keys fruits notebook calendar monitor chat table
+ZC ?= zc
+EXAMPLES = keys fruits notebook calendar monitor chat table effects
 
 .PHONY: test examples clean
 

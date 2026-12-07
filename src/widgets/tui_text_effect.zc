@@ -1,0 +1,157 @@
+// Animated colors over one line of text: a pulse that breathes between two
+// colors, a light that sweeps across the text, and characters that sparkle on
+// their own. The effects are stateless: the color of each cell comes from the
+// frame time, so they work with `Tui::run` without `fps` (they ask for the
+// next frame while the period is not zero).
+//
+//   TuiTextEffect::pulse(frame, x, y, "Live", style, dim, bright);
+//   TuiTextEffect::shimmer(frame, x, y, text, style, dim, bright);
+//   TuiTextEffect::sparkle(frame, x, y, text, style, dim, bright);
+
+import "./tui_box.zc"
+
+def TUI_TEXT_EFFECT_FRAME_MS = 16;
+def TUI_TEXT_EFFECT_PULSE_PERIOD_MS = 1200;
+def TUI_TEXT_EFFECT_SHIMMER_PERIOD_MS = 1600;
+def TUI_TEXT_EFFECT_SHIMMER_SPAN = 4;
+def TUI_TEXT_EFFECT_SPARKLE_PERIOD_MS = 900;
+
+struct TuiTextEffect {}
+
+impl TuiTextEffect {
+    // The whole line moves between `base` and `glow` and back, once per
+    // `period_ms`. A period of 0 leaves it at `base` and asks for no frames.
+    fn pulse(frame: TuiFrame*, x: int, y: int, text: char*, style: TuiStyle,
+             base: TuiColor, glow: TuiColor, period_ms: u64 = TUI_TEXT_EFFECT_PULSE_PERIOD_MS) -> int {
+        if (text == NULL || text[0] == 0) { return 0; }
+        if (period_ms == 0) {
+            return frame.screen.text(x, y, text, style.with_foreground(base));
+        }
+        let amount = TuiTextEffect::breathe(frame.now_ms, period_ms);
+        let used = frame.screen.text(x, y, text, style.with_foreground(TuiColor::blend(base, glow, amount)));
+        frame.wake_in(TUI_TEXT_EFFECT_FRAME_MS);
+        return used;
+    }
+
+    // A light crosses the text from left to right, once per `period_ms`,
+    // painting `glow` over `base` where it passes. `span` is how many columns
+    // the light covers. A period or a span of 0 leaves the text at `base`.
+    fn shimmer(frame: TuiFrame*, x: int, y: int, text: char*, style: TuiStyle,
+               base: TuiColor, glow: TuiColor, period_ms: u64 = TUI_TEXT_EFFECT_SHIMMER_PERIOD_MS,
+               span: int = TUI_TEXT_EFFECT_SHIMMER_SPAN) -> int {
+        if (text == NULL || text[0] == 0) { return 0; }
+        if (period_ms == 0 || span <= 0) {
+            return frame.screen.text(x, y, text, style.with_foreground(base));
+        }
+        let length = strlen(text);
+        let width = TuiTextEffect::line_width(text);
+        let phase = TuiTextEffect::phase(frame.now_ms, period_ms);
+        let light = phase * (f64)(width + span * 2) - (f64)span;
+        let index: usize = 0;
+        let column = 0;
+        while index < length {
+            let used: usize = 0;
+            let r = TuiText::rune_at(text, length, index, &used);
+            if (r == '\n') { break; }
+            let rune_width = TuiText::rune_width(r);
+            let distance = TuiTextEffect::distance((f64)column + (f64)rune_width / 2.0, light);
+            let amount = TuiTextEffect::closeness(distance, (f64)span);
+            frame.screen.put(x + column, y, r, style.with_foreground(TuiColor::blend(base, glow, amount)));
+            column += rune_width;
+            index += used;
+        }
+        frame.wake_in(TUI_TEXT_EFFECT_FRAME_MS);
+        return column;
+    }
+
+    // Each character flashes at its own moment, once per `period_ms`, between
+    // `base` and `glow`: a row of text that twinkles. `seed` changes the order
+    // without changing the text. A period of 0 leaves the text at `base`.
+    fn sparkle(frame: TuiFrame*, x: int, y: int, text: char*, style: TuiStyle,
+               base: TuiColor, glow: TuiColor, period_ms: u64 = TUI_TEXT_EFFECT_SPARKLE_PERIOD_MS,
+               seed: u64 = 0) -> int {
+        if (text == NULL || text[0] == 0) { return 0; }
+        if (period_ms == 0) {
+            return frame.screen.text(x, y, text, style.with_foreground(base));
+        }
+        let length = strlen(text);
+        let index: usize = 0;
+        let column = 0;
+        let rune_index = 0;
+        while index < length {
+            let used: usize = 0;
+            let r = TuiText::rune_at(text, length, index, &used);
+            if (r == '\n') { break; }
+            let rune_width = TuiText::rune_width(r);
+            let offset = TuiTextEffect::sparkle_hash(rune_index, seed) % period_ms;
+            let wave = TuiTextEffect::wave(frame.now_ms + offset, period_ms);
+            let amount = wave * wave * wave * wave * wave * wave;
+            frame.screen.put(x + column, y, r, style.with_foreground(TuiColor::blend(base, glow, amount)));
+            column += rune_width;
+            index += used;
+            rune_index += 1;
+        }
+        frame.wake_in(TUI_TEXT_EFFECT_FRAME_MS);
+        return column;
+    }
+
+    // How far through a period `now_ms` is, from 0.0 to 1.0.
+    fn phase(now_ms: u64, period_ms: u64) -> f64 {
+        if (period_ms == 0) { return 0.0; }
+        return (f64)(now_ms % period_ms) / (f64)period_ms;
+    }
+
+    // Columns of the first line of `text`: the light of a shimmer crosses only
+    // that line.
+    fn line_width(text: char*) -> int {
+        let length = strlen(text);
+        let index: usize = 0;
+        let total = 0;
+        while index < length {
+            let used: usize = 0;
+            let r = TuiText::rune_at(text, length, index, &used);
+            if (r == '\n') { break; }
+            total += TuiText::rune_width(r);
+            index += used;
+        }
+        return total;
+    }
+
+    // A triangle from 0.0 up to 1.0 and back, once per period.
+    fn wave(now_ms: u64, period_ms: u64) -> f64 {
+        let phase = TuiTextEffect::phase(now_ms, period_ms);
+        return if phase < 0.5 { phase * 2.0 } else { (1.0 - phase) * 2.0 };
+    }
+
+    // The same triangle, eased at both ends: a breath rather than a bounce.
+    fn breathe(now_ms: u64, period_ms: u64) -> f64 {
+        return TuiTextEffect::smoothstep(TuiTextEffect::wave(now_ms, period_ms));
+    }
+
+    fn smoothstep(value: f64) -> f64 {
+        if (value <= 0.0) { return 0.0; }
+        if (value >= 1.0) { return 1.0; }
+        return value * value * (3.0 - 2.0 * value);
+    }
+
+    fn distance(a: f64, b: f64) -> f64 {
+        let difference = a - b;
+        return if difference < 0.0 { -difference } else { difference };
+    }
+
+    // 1.0 at the center of the light, 0.0 from `span` columns out, eased
+    // between the two.
+    fn closeness(distance: f64, span: f64) -> f64 {
+        if (span <= 0.0 || distance >= span) { return 0.0; }
+        return TuiTextEffect::smoothstep(1.0 - distance / span);
+    }
+
+    // A stable pseudo-random number for a character and a seed: the same text
+    // sparkles in the same order every run.
+    fn sparkle_hash(index: int, seed: u64) -> u64 {
+        let value = (u64)index * 2654435761 + seed * 2246822519;
+        value = (value ^ (value >> 15)) * 2246822519;
+        value = (value ^ (value >> 13)) * 3266489917;
+        return value ^ (value >> 16);
+    }
+}

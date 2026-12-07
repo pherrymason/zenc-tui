@@ -83,7 +83,18 @@ an arena that is emptied after each frame.
 | `src/tui_renderer.zc` | the diff from one screen to the next, as bytes |
 | `src/tui_theme.zc` | `TuiTheme`: the styles widgets draw with |
 | `src/tui_app.zc` | `TuiApp`, `TuiFrame`, `Tui::run`, `TuiTestTerminal` (for tests) |
-| `src/widgets/` | box, scroll area, list, table, text view, list with detail, dialog, tabs, toast, meter and sparkline, typewriter, timeline, transcript |
+| `src/widgets/` | box, scroll area, list, table, text view, list with detail, dialog, tabs, toast, meter and sparkline, typewriter, text effects, timeline, transcript |
+
+`TuiTextEffect` animates the colors of one line from the frame time: `pulse`
+breathes the whole line between two colors, `shimmer` crosses it with a light,
+and `sparkle` flashes each character at its own moment. They ask for their own
+frames, so they work without `fps`; a period of 0 leaves the text still.
+
+```zc
+TuiTextEffect::pulse(frame, x, y, "Live", style, dim, bright);
+TuiTextEffect::shimmer(frame, x, y + 2, text, style, dim, bright);
+TuiTextEffect::sparkle(frame, x, y + 4, text, style, dim, bright);
+```
 
 Everything that scrolls (list, table, text view, transcript, a long dialog) keeps a
 `TuiScrollState`: the offset, the keys (arrows, PageUp/PageDown, Home/End),
@@ -109,13 +120,20 @@ for i in self.scroll.offset..self.scroll.end() {
 | `table` | a table of testimonies, with the selected statement in a dialog |
 | `calendar` | the timeline: a team's day, tentative meetings shaded, double bookings in red, a time cursor |
 | `monitor` | meters with gradients, slots, sparklines, heat strip, a process list, values that glide |
+| `effects` | text that breathes, a light crossing a line and characters that sparkle |
 | `chat` | a conversation in a scrolling log, the answer typing itself at the bottom, twinkling stars, load meter and signal line |
 
 ## Commands
 
 ```sh
 make test        # every tests/*_test.zc, in parallel
-make examples    # build/keys, fruits, notebook, calendar, monitor, chat, table
+make examples    # build/keys, fruits, notebook, calendar, monitor, chat, table, effects
+```
+
+`make` uses `zc` from `PATH`; set `ZC=/path/to/zc` to use another compiler:
+
+```sh
+make test ZC=/opt/zenc/bin/zc
 ```
 
 Tests draw apps with `TuiTestTerminal` and compare the screen as text:

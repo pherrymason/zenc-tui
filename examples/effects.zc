@@ -1,0 +1,51 @@
+// Animated colors over text: a line that breathes, a line crossed by a light
+// and a line whose characters sparkle. The effects ask for their own frames, so
+// the app runs without a frame rate.
+//
+//   zc run -w examples/effects.zc -o build/effects
+//
+// q quits.
+
+import "std/io.zc"
+import "../src/tui.zc"
+
+struct Effects {}
+
+impl TuiApp for Effects {
+    fn key(self, frame: TuiFrame*, key: TuiKey) {
+        if (key == TuiKey::Char('q')) { frame.quit(); }
+    }
+
+    fn view(self, frame: TuiFrame*) {
+        let background = TuiColor::rgb(0x10131a);
+        frame.screen.fill(frame.area(), ' ', TuiStyle::plain().with_background(background));
+
+        let border = TuiStyle::plain().with_foreground(TuiColor::rgb(0x3f4355));
+        let inside = TuiDraw::box(frame, frame.area().inset_xy(2, 1), " TEXT EFFECTS ", border).inset_xy(2, 1);
+        let quiet = TuiStyle::plain().with_foreground(TuiColor::rgb(0x6c7086));
+        let bold = TuiStyle::plain().with(TUI_BOLD);
+
+        TuiTextEffect::pulse(frame, inside.x, inside.y, "PULSE", bold,
+                             TuiColor::rgb(0x454968), TuiColor::rgb(0x7aa2ff), 1200);
+        frame.screen.text(inside.x + 10, inside.y, "the whole line breathes between two colors", quiet);
+
+        TuiTextEffect::shimmer(frame, inside.x, inside.y + 2, "SHIMMER", bold,
+                               TuiColor::rgb(0x454968), TuiColor::rgb(0xffffff), 1600, 3);
+        frame.screen.text(inside.x + 10, inside.y + 2, "a light crosses the line from left to right", quiet);
+
+        TuiTextEffect::sparkle(frame, inside.x, inside.y + 4, "SPARKLE", bold,
+                               TuiColor::rgb(0x3b3040), TuiColor::rgb(0xffd166), 900, 7);
+        frame.screen.text(inside.x + 10, inside.y + 4, "each character flashes at its own moment", quiet);
+
+        TuiTextEffect::shimmer(frame, inside.x, inside.y + 6,
+                               "The report is ready to file.", quiet,
+                               TuiColor::rgb(0x2f3345), TuiColor::rgb(0x5ce1e6), 2200, 4);
+
+        TuiDraw::text_right(frame, inside, inside.bottom() - 1, "q quits", TuiStyle::plain().with_foreground(TuiColor::rgb(0x3f4355)));
+    }
+}
+
+fn main() {
+    let app = Effects {};
+    Tui::run(&app);
+}

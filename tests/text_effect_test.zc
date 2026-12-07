@@ -1,0 +1,117 @@
+import "std/io.zc"
+import "../src/tui.zc"
+
+fn row_of(terminal: TuiTestTerminal*, y: int) -> String {
+    return terminal.frame.screen.row_text(y);
+}
+
+fn draw_pulse(terminal: TuiTestTerminal*, now_ms: u64, period_ms: u64) {
+    terminal.frame.now_ms = now_ms;
+    terminal.frame.screen.clear();
+    TuiTextEffect::pulse(&terminal.frame, 0, 0, "Live", TuiStyle::plain(),
+                         TuiColor::rgb(0x000000), TuiColor::rgb(0xffffff), period_ms);
+}
+
+fn draw_shimmer(terminal: TuiTestTerminal*, now_ms: u64, text: char*, period_ms: u64, span: int) {
+    terminal.frame.now_ms = now_ms;
+    terminal.frame.screen.clear();
+    TuiTextEffect::shimmer(&terminal.frame, 0, 0, text, TuiStyle::plain(),
+                           TuiColor::rgb(0x000000), TuiColor::rgb(0xffffff), period_ms, span);
+}
+
+fn draw_sparkle(terminal: TuiTestTerminal*, now_ms: u64, text: char*, period_ms: u64, seed: u64) {
+    terminal.frame.now_ms = now_ms;
+    terminal.frame.screen.clear();
+    TuiTextEffect::sparkle(&terminal.frame, 0, 0, text, TuiStyle::plain(),
+                           TuiColor::rgb(0x000000), TuiColor::rgb(0xffffff), period_ms, seed);
+}
+
+test "pulse breathes from the base color to the glow and back" {
+    let terminal = TuiTestTerminal::new(8, 1);
+    draw_pulse(&terminal, 0, 1000);
+    assert(row_of(&terminal, 0).eq_str("Live"), "the text");
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == TuiColor::rgb(0x000000), "starts at the base");
+    assert(terminal.frame.wake_in_ms == TUI_TEXT_EFFECT_FRAME_MS, "asks for the next frame");
+
+    draw_pulse(&terminal, 500, 1000);
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == TuiColor::rgb(0xffffff), "reaches the glow at half");
+
+    draw_pulse(&terminal, 1000, 1000);
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == TuiColor::rgb(0x000000), "and comes back");
+}
+
+test "a pulse without a period stays at the base color" {
+    let terminal = TuiTestTerminal::new(8, 1);
+    draw_pulse(&terminal, 300, 0);
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == TuiColor::rgb(0x000000), "still");
+    assert(terminal.frame.wake_in_ms == -1, "asks for no frames");
+}
+
+test "shimmer moves the light across the text" {
+    let terminal = TuiTestTerminal::new(8, 1);
+    let base = TuiColor::rgb(0x000000);
+    draw_shimmer(&terminal, 250, "abcd", 1000, 2);
+    assert(row_of(&terminal, 0).eq_str("abcd"), "the text");
+    assert(terminal.frame.screen.cell(0, 0).style.foreground != base, "the light is on the first column");
+    assert(terminal.frame.screen.cell(3, 0).style.foreground == base, "and not yet on the last");
+    assert(terminal.frame.wake_in_ms == TUI_TEXT_EFFECT_FRAME_MS, "asks for the next frame");
+
+    draw_shimmer(&terminal, 750, "abcd", 1000, 2);
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == base, "the light left the first column");
+    assert(terminal.frame.screen.cell(3, 0).style.foreground != base, "and reaches the last");
+}
+
+test "shimmer keeps its text and wide characters" {
+    let terminal = TuiTestTerminal::new(8, 1);
+    draw_shimmer(&terminal, 250, "日本", 1000, 2);
+    assert(row_of(&terminal, 0).eq_str("日本"), "two wide characters");
+}
+
+test "shimmer stops at the end of the line" {
+    let terminal = TuiTestTerminal::new(8, 2);
+    draw_shimmer(&terminal, 250, "ab\ncd", 1000, 2);
+    assert(row_of(&terminal, 0).eq_str("ab"), "only the first line");
+    assert(row_of(&terminal, 1).eq_str(""), "nothing below");
+}
+
+test "a shimmer without a period or span stays at the base color" {
+    let terminal = TuiTestTerminal::new(8, 1);
+    draw_shimmer(&terminal, 300, "abcd", 0, 2);
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == TuiColor::rgb(0x000000), "no period");
+    assert(terminal.frame.wake_in_ms == -1, "asks for no frames");
+
+    draw_shimmer(&terminal, 300, "abcd", 1000, 0);
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == TuiColor::rgb(0x000000), "no span");
+    assert(terminal.frame.wake_in_ms == -1, "asks for no frames");
+}
+
+test "sparkle flashes each character at its own moment" {
+    let terminal = TuiTestTerminal::new(8, 1);
+    let base = TuiColor::rgb(0x000000);
+    let glow = TuiColor::rgb(0xffffff);
+    draw_sparkle(&terminal, 0, "abcdef", 900, 0);
+    assert(row_of(&terminal, 0).eq_str("abcdef"), "the text");
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == base, "the first waits its turn");
+    assert(terminal.frame.wake_in_ms == TUI_TEXT_EFFECT_FRAME_MS, "asks for the next frame");
+
+    draw_sparkle(&terminal, 450, "abcdef", 900, 0);
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == glow, "the first reaches its glow");
+}
+
+test "sparkle does not flash every character at once" {
+    let terminal = TuiTestTerminal::new(8, 1);
+    draw_sparkle(&terminal, 300, "abcdef", 900, 7);
+    let first = terminal.frame.screen.cell(0, 0).style.foreground;
+    let different = false;
+    for x in 1..6 {
+        if (terminal.frame.screen.cell(x, 0).style.foreground != first) { different = true; }
+    }
+    assert(different, "the characters are at different points of their flashes");
+}
+
+test "a sparkle without a period stays at the base color" {
+    let terminal = TuiTestTerminal::new(8, 1);
+    draw_sparkle(&terminal, 300, "abcd", 0, 0);
+    assert(terminal.frame.screen.cell(0, 0).style.foreground == TuiColor::rgb(0x000000), "still");
+    assert(terminal.frame.wake_in_ms == -1, "asks for no frames");
+}
