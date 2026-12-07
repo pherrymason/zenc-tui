@@ -47,6 +47,21 @@ fn main() {
 }
 ```
 
+An app is any struct that implements the `TuiApp` trait, and that is all
+`Tui::run` needs: it takes the app as a `TuiApp` and calls its two methods.
+
+- `key(frame, key)` runs once for each key the user presses. It only changes
+  the app's state (here, the list's selection) or calls `frame.quit()`.
+- `view(frame)` draws the whole screen from that state. The screen starts
+  empty every frame; nothing drawn before is kept.
+
+`Tui::run` puts the terminal in raw mode and on the alternate screen, then
+loops: it calls `view`, compares the screen with the previous frame and
+writes only the cells that changed, waits for a key and calls `key`, and so
+on until `frame.quit()`. On the way out it restores the terminal. It returns
+`false` when there is no interactive terminal (for example, with the output
+piped to a file).
+
 Ctrl-C always quits. `Tui::run(&app, 30)` draws 30 frames a second; without
 it a frame is drawn on each key, on resize, and when the app asks with
 `frame.wake_in(ms)`.
@@ -67,7 +82,7 @@ an arena that is emptied after each frame.
 | `src/tui_cells.zc` | `TuiColor`, `TuiStyle`, `TuiScreen` (the grid of cells) |
 | `src/tui_renderer.zc` | the diff from one screen to the next, as bytes |
 | `src/tui_theme.zc` | `TuiTheme`: the styles widgets draw with |
-| `src/tui_app.zc` | `TuiApp`, `TuiFrame`, `Tui::run`, `TuiHarness` (no terminal) |
+| `src/tui_app.zc` | `TuiApp`, `TuiFrame`, `Tui::run`, `TuiTestTerminal` (for tests) |
 | `src/widgets/` | box, scroll area, list, text view, list with detail, dialog, tabs, toast, meter and sparkline, typewriter, timeline, transcript |
 
 Everything that scrolls (list, text view, transcript) keeps a
@@ -102,11 +117,11 @@ make test        # every tests/*_test.zc, in parallel
 make examples    # build/keys, fruits, notebook, calendar, monitor, chat
 ```
 
-Tests draw apps with `TuiHarness` and compare the screen as text:
+Tests draw apps with `TuiTestTerminal` and compare the screen as text:
 
 ```zc
-let harness = TuiHarness::new(20, 5);
-harness.press(&app, TuiKey::Down);
-let row = harness.draw_row(&app, 1);
+let terminal = TuiTestTerminal::new(20, 5);
+terminal.press(&app, TuiKey::Down);
+let row = terminal.draw_row(&app, 1);
 assert(row.eq_str(" Banana       2 left"), "second row");
 ```

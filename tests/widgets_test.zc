@@ -1,13 +1,13 @@
 import "std/io.zc"
 import "../src/tui.zc"
 
-// Draws with `draw_fn` already done on the harness frame, and returns row `y`.
-fn row_of(harness: TuiHarness*, y: int) -> String { return harness.frame.screen.row_text(y); }
+// Draws with `draw_fn` already done on the terminal frame, and returns row `y`.
+fn row_of(terminal: TuiTestTerminal*, y: int) -> String { return terminal.frame.screen.row_text(y); }
 
-fn plain_frame(harness: TuiHarness*) {
+fn plain_frame(terminal: TuiTestTerminal*) {
     // A theme without colors or borders that change the text, so rows compare as text.
-    harness.frame.theme.border_chars = TuiBorder::ascii();
-    harness.frame.screen.clear();
+    terminal.frame.theme.border_chars = TuiBorder::ascii();
+    terminal.frame.screen.clear();
 }
 
 fn fruit_rows() -> Vec<TuiRow> {
@@ -38,32 +38,32 @@ test "list skips headers when moving" {
 test "list draws labels, suffixes and the selection" {
     let rows = fruit_rows();
     let state = TuiListState::new();
-    let harness = TuiHarness::new(20, 5);
-    plain_frame(&harness);
+    let terminal = TuiTestTerminal::new(20, 5);
+    plain_frame(&terminal);
     state.handle(&rows, TuiKey::Down);
-    TuiList::draw(&harness.frame, harness.frame.area(), &rows, &state, true);
-    let header = row_of(&harness, 0);
-    let banana = row_of(&harness, 2);
+    TuiList::draw(&terminal.frame, terminal.frame.area(), &rows, &state, true);
+    let header = row_of(&terminal, 0);
+    let banana = row_of(&terminal, 2);
     println(banana.c_str());
     assert(header.eq_str(" FRUIT"), "header");
     assert(banana.eq_str(" Banana      2 left"), "suffix one column in from the right edge");
-    let selected_cell = harness.frame.screen.cell(0, 2);
-    assert(selected_cell.style == harness.frame.theme.selected, "the whole row is selected");
+    let selected_cell = terminal.frame.screen.cell(0, 2);
+    assert(selected_cell.style == terminal.frame.theme.selected, "the whole row is selected");
 }
 
 test "list scrolls to keep the selection visible" {
     let rows = Vec<TuiRow>::new();
     for i in 0..10 { rows.push(TuiRow::item("row", i)); }
     let state = TuiListState::new();
-    let harness = TuiHarness::new(10, 3);
+    let terminal = TuiTestTerminal::new(10, 3);
     for _ in 0..5 { state.handle(&rows, TuiKey::Down); }
-    TuiList::draw(&harness.frame, harness.frame.area(), &rows, &state, true);
+    TuiList::draw(&terminal.frame, terminal.frame.area(), &rows, &state, true);
     assert(state.scroll.offset == 3, "rows 3 to 5 are shown");
     // The scroll bar replaced the old ▲/▼ marks: offset 3 of 7 puts the
     // one-cell thumb in the middle of the three-cell track.
-    assert(harness.frame.screen.cell(9, 0).ch == TUI_SCROLL_TRACK, "track above");
-    assert(harness.frame.screen.cell(9, 1).ch == TUI_SCROLL_THUMB, "thumb in the middle");
-    assert(harness.frame.screen.cell(9, 2).ch == TUI_SCROLL_TRACK, "track below");
+    assert(terminal.frame.screen.cell(9, 0).ch == TUI_SCROLL_TRACK, "track above");
+    assert(terminal.frame.screen.cell(9, 1).ch == TUI_SCROLL_THUMB, "thumb in the middle");
+    assert(terminal.frame.screen.cell(9, 2).ch == TUI_SCROLL_TRACK, "track below");
 }
 
 test "list keeps the value when rows change" {
@@ -82,25 +82,25 @@ test "long labels end with an ellipsis" {
     let rows = Vec<TuiRow>::new();
     rows.push(TuiRow::item("a very long label", 1));
     let state = TuiListState::new();
-    let harness = TuiHarness::new(8, 1);
-    TuiList::draw(&harness.frame, harness.frame.area(), &rows, &state, false);
-    let row = row_of(&harness, 0);
+    let terminal = TuiTestTerminal::new(8, 1);
+    TuiList::draw(&terminal.frame, terminal.frame.area(), &rows, &state, false);
+    let row = row_of(&terminal, 0);
     assert(row.eq_str(" a very…"), "cut");
 }
 
 test "text view scrolls and stops at the end" {
-    let harness = TuiHarness::new(11, 2);
+    let terminal = TuiTestTerminal::new(11, 2);
     let state = TuiScrollState::new();
     let text = "one two three four five";
-    TuiTextView::draw(&harness.frame, harness.frame.area(), text, TuiStyle::plain(), &state);
+    TuiTextView::draw(&terminal.frame, terminal.frame.area(), text, TuiStyle::plain(), &state);
     assert(state.total == 3, "three lines of nine columns (two go to the bar)");
     assert(state.can_scroll_down(), "more below");
     state.handle(TuiKey::Down);
     state.handle(TuiKey::Down);
     assert(state.offset == 1, "stops at the last page");
-    harness.frame.screen.clear();
-    TuiTextView::draw(&harness.frame, harness.frame.area(), text, TuiStyle::plain(), &state);
-    let first = row_of(&harness, 0);
+    terminal.frame.screen.clear();
+    TuiTextView::draw(&terminal.frame, terminal.frame.area(), text, TuiStyle::plain(), &state);
+    let first = row_of(&terminal, 0);
     // The bar (after a blank column) replaced the ▲ mark: at the last page the
     // thumb is at the bottom.
     assert(first.eq_str("three     │"), "second line on top, with the bar's track");
@@ -111,17 +111,17 @@ test "list detail scrolls the detail before moving the list" {
     rows.push(TuiRow::item("A", 1).with_detail("l1\nl2\nl3\nl4"));
     rows.push(TuiRow::item("B", 2).with_detail("short"));
     let state = TuiListDetailState::new();
-    let harness = TuiHarness::new(20, 2);
-    TuiListDetail::draw(&harness.frame, harness.frame.area(), &rows, 6, "", &state);
+    let terminal = TuiTestTerminal::new(20, 2);
+    TuiListDetail::draw(&terminal.frame, terminal.frame.area(), &rows, 6, "", &state);
     state.handle(&rows, TuiKey::Down);
     assert(state.list.selected == 0 && state.detail.offset == 1, "detail scrolled");
     state.handle(&rows, TuiKey::Down);
     state.handle(&rows, TuiKey::Down);
     assert(state.list.selected == 1, "then the list moves");
-    harness.frame.screen.clear();
-    TuiListDetail::draw(&harness.frame, harness.frame.area(), &rows, 6, "", &state);
+    terminal.frame.screen.clear();
+    TuiListDetail::draw(&terminal.frame, terminal.frame.area(), &rows, 6, "", &state);
     assert(state.detail.offset == 0, "a new row starts at the top of its detail");
-    let row = row_of(&harness, 0);
+    let row = row_of(&terminal, 0);
     assert(row.eq_str(" A    │ short"), "list, line and detail");
 }
 
@@ -129,18 +129,18 @@ test "a long list in a list detail scrolls on the separator line" {
     let rows = Vec<TuiRow>::new();
     for i in 0..8 { rows.push(TuiRow::item("row", i).with_detail("text")); }
     let state = TuiListDetailState::new();
-    let harness = TuiHarness::new(20, 4);
-    TuiListDetail::draw(&harness.frame, harness.frame.area(), &rows, 6, "", &state);
+    let terminal = TuiTestTerminal::new(20, 4);
+    TuiListDetail::draw(&terminal.frame, terminal.frame.area(), &rows, 6, "", &state);
     // Half the rows show: the thumb covers the top half of the line, and the
     // list keeps its six columns (no bar of its own).
-    assert(harness.frame.screen.cell(6, 0).ch == TUI_SCROLL_THUMB, "thumb on the line");
-    assert(harness.frame.screen.cell(6, 1).ch == TUI_SCROLL_THUMB, "thumb on the line");
-    assert(harness.frame.screen.cell(6, 2).ch == harness.frame.theme.border_chars.vertical, "the line below");
-    assert(harness.frame.screen.cell(5, 0).ch == ' ', "no bar inside the list");
+    assert(terminal.frame.screen.cell(6, 0).ch == TUI_SCROLL_THUMB, "thumb on the line");
+    assert(terminal.frame.screen.cell(6, 1).ch == TUI_SCROLL_THUMB, "thumb on the line");
+    assert(terminal.frame.screen.cell(6, 2).ch == terminal.frame.theme.border_chars.vertical, "the line below");
+    assert(terminal.frame.screen.cell(5, 0).ch == ' ', "no bar inside the list");
     for _ in 0..7 { state.handle(&rows, TuiKey::Down); }
-    harness.frame.screen.clear();
-    TuiListDetail::draw(&harness.frame, harness.frame.area(), &rows, 6, "", &state);
-    assert(harness.frame.screen.cell(6, 3).ch == TUI_SCROLL_THUMB, "at the end, the thumb at the bottom");
+    terminal.frame.screen.clear();
+    TuiListDetail::draw(&terminal.frame, terminal.frame.area(), &rows, 6, "", &state);
+    assert(terminal.frame.screen.cell(6, 3).ch == TUI_SCROLL_THUMB, "at the end, the thumb at the bottom");
 }
 
 test "reading dialog closes with any key" {
@@ -162,12 +162,12 @@ test "dialog with buttons only answers with Enter" {
 }
 
 test "dialog draws title, text and buttons centered" {
-    let harness = TuiHarness::new(40, 9);
-    plain_frame(&harness);
+    let terminal = TuiTestTerminal::new(40, 9);
+    plain_frame(&terminal);
     let state = TuiDialogState::new();
     let buttons: char*[2] = ["Yes", "No"];
-    TuiDialog::draw(&harness.frame, "Close", "Are you sure?", buttons, 2, &state);
-    let text = harness.frame.screen.to_text();
+    TuiDialog::draw(&terminal.frame, "Close", "Are you sure?", buttons, 2, &state);
+    let text = terminal.frame.screen.to_text();
     println(text.c_str());
     assert(text.contains_str("+-Close"), "title on the border");
     assert(text.contains_str("Are you sure?"), "text");
@@ -175,40 +175,40 @@ test "dialog draws title, text and buttons centered" {
 }
 
 test "tabs scroll to keep the selected one visible" {
-    let harness = TuiHarness::new(16, 1);
+    let terminal = TuiTestTerminal::new(16, 1);
     let labels: char*[4] = ["ONE", "TWO", "THREE", "FOUR"];
     let state = TuiTabsState::new();
     state.handle(TuiKey::Right, 4);
     state.handle(TuiKey::Right, 4);
     state.handle(TuiKey::Right, 4);
     assert(!state.handle(TuiKey::Right, 4), "already at the last tab");
-    TuiTabs::draw(&harness.frame, harness.frame.area(), labels, 4, &state);
-    let row = row_of(&harness, 0);
+    TuiTabs::draw(&terminal.frame, terminal.frame.area(), labels, 4, &state);
+    let row = row_of(&terminal, 0);
     println(row.c_str());
     assert(row.eq_str("‹ THREE  FOUR"), "the last two tabs");
 }
 
 test "toast shows, asks to wake up and expires" {
-    let harness = TuiHarness::new(20, 2);
+    let terminal = TuiTestTerminal::new(20, 2);
     let toast = TuiToast::new();
-    toast.show(&harness.frame, f"saved {3}", 1000);
-    toast.draw(&harness.frame, harness.frame.area());
-    let row = row_of(&harness, 0);
+    toast.show(&terminal.frame, f"saved {3}", 1000);
+    toast.draw(&terminal.frame, terminal.frame.area());
+    let row = row_of(&terminal, 0);
     assert(row.eq_str("            saved 3"), "top right");
-    assert(harness.frame.wake_in_ms == 1000, "wakes when it expires");
-    harness.frame.end();
-    harness.advance(1000);
-    harness.frame.screen.clear();
-    toast.draw(&harness.frame, harness.frame.area());
-    let empty = row_of(&harness, 0);
+    assert(terminal.frame.wake_in_ms == 1000, "wakes when it expires");
+    terminal.frame.end();
+    terminal.advance(1000);
+    terminal.frame.screen.clear();
+    toast.draw(&terminal.frame, terminal.frame.area());
+    let empty = row_of(&terminal, 0);
     assert(empty.eq_str("") && !toast.active, "gone");
 }
 
 test "box returns the area inside the border" {
-    let harness = TuiHarness::new(10, 4);
-    plain_frame(&harness);
-    let inside = TuiDraw::box(&harness.frame, harness.frame.area(), "Hi", TuiStyle::plain());
+    let terminal = TuiTestTerminal::new(10, 4);
+    plain_frame(&terminal);
+    let inside = TuiDraw::box(&terminal.frame, terminal.frame.area(), "Hi", TuiStyle::plain());
     assert(inside == TuiRect::new(1, 1, 8, 2), "inside");
-    let top = row_of(&harness, 0);
+    let top = row_of(&terminal, 0);
     assert(top.eq_str("+-Hi-----+"), "title");
 }

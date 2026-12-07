@@ -29,31 +29,31 @@ impl TuiApp for Counter {
 
 test "keys, drawing and exit without a terminal" {
     let counter = Counter { count: 0, labels: Vec<char*>::new() };
-    let harness = TuiHarness::new(8, 1);
-    harness.press(&counter, TuiKey::Up);
-    harness.press(&counter, TuiKey::Up);
-    harness.press(&counter, TuiKey::Down);
-    let row = harness.draw_row(&counter, 0);
+    let terminal = TuiTestTerminal::new(8, 1);
+    terminal.press(&counter, TuiKey::Up);
+    terminal.press(&counter, TuiKey::Up);
+    terminal.press(&counter, TuiKey::Down);
+    let row = terminal.draw_row(&counter, 0);
     println(row.c_str());
     assert(row.eq_str("n1  n2"), "two different labels");
-    assert(!harness.frame.quit_requested, "still running");
-    harness.type_text(&counter, "q");
-    assert(harness.frame.quit_requested, "q quits");
+    assert(!terminal.frame.quit_requested, "still running");
+    terminal.type_text(&counter, "q");
+    assert(terminal.frame.quit_requested, "q quits");
 }
 
 test "wake_in keeps the nearest and forgets it at the end of the frame" {
     let counter = Counter { count: 0, labels: Vec<char*>::new() };
-    let harness = TuiHarness::new(8, 1);
-    harness.frame.screen.clear();
-    counter.view(&harness.frame);
-    assert(harness.frame.wake_in_ms == 100, "the nearest");
-    harness.frame.end();
-    assert(harness.frame.wake_in_ms == -1, "forgotten");
+    let terminal = TuiTestTerminal::new(8, 1);
+    terminal.frame.screen.clear();
+    counter.view(&terminal.frame);
+    assert(terminal.frame.wake_in_ms == 100, "the nearest");
+    terminal.frame.end();
+    assert(terminal.frame.wake_in_ms == -1, "forgotten");
 }
 
-test "the harness clock advances" {
-    let harness = TuiHarness::new(1, 1);
-    harness.advance(250);
-    harness.advance(250);
-    assert(harness.frame.now_ms == 500 && harness.frame.delta_ms == 250, "clock");
+test "the terminal clock advances" {
+    let terminal = TuiTestTerminal::new(1, 1);
+    terminal.advance(250);
+    terminal.advance(250);
+    assert(terminal.frame.now_ms == 500 && terminal.frame.delta_ms == 250, "clock");
 }

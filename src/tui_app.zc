@@ -1,4 +1,4 @@
-// An app's loop and its harness without a terminal.
+// An app's loop, and a test terminal to run it without a real one.
 //
 // An app keeps its state and implements TuiApp: `key` changes the state with
 // a key and `view` draws the whole screen from the state. Both
@@ -192,15 +192,16 @@ impl Tui {
     }
 }
 
-// The app without a terminal: press keys, advance the clock and read the screen
-// as text. For tests and, later, for an agent mode.
-struct TuiHarness {
+// A terminal for tests: it presses keys, advances the clock and returns the
+// screen as text, with the same key and view calls as `Tui::run`. Also the
+// base for a future agent mode.
+struct TuiTestTerminal {
     frame: TuiFrame;
 }
 
-impl TuiHarness {
-    fn new(width: int, height: int) -> TuiHarness {
-        return TuiHarness { frame: TuiFrame::new(width, height) };
+impl TuiTestTerminal {
+    fn new(width: int, height: int) -> TuiTestTerminal {
+        return TuiTestTerminal { frame: TuiFrame::new(width, height) };
     }
 
     fn press(self, app: TuiApp, key: TuiKey) { app.key(&self.frame, key); }

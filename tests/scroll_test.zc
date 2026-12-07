@@ -1,7 +1,7 @@
 import "std/io.zc"
 import "../src/tui.zc"
 
-fn row_of(harness: TuiHarness*, y: int) -> String { return harness.frame.screen.row_text(y); }
+fn row_of(terminal: TuiTestTerminal*, y: int) -> String { return terminal.frame.screen.row_text(y); }
 
 test "layout clamps the offset to the content" {
     let state = TuiScrollState::new();
@@ -55,39 +55,39 @@ test "a following state stays at the end until scrolled up" {
 }
 
 test "the scroll area takes a column for the bar only when it overflows" {
-    let harness = TuiHarness::new(10, 4);
+    let terminal = TuiTestTerminal::new(10, 4);
     let state = TuiScrollState::new();
-    let fits = TuiScrollArea::draw(&harness.frame, harness.frame.area(), 4, &state);
+    let fits = TuiScrollArea::draw(&terminal.frame, terminal.frame.area(), 4, &state);
     assert(fits.width == 10, "no bar");
-    let content = TuiScrollArea::draw(&harness.frame, harness.frame.area(), 8, &state);
+    let content = TuiScrollArea::draw(&terminal.frame, terminal.frame.area(), 8, &state);
     assert(content.width == 8, "a blank column and the bar");
-    assert(harness.frame.screen.cell(9, 0).ch == TUI_SCROLL_THUMB, "thumb at the top");
-    assert(harness.frame.screen.cell(9, 1).ch == TUI_SCROLL_THUMB, "half the track: half the rows show");
-    assert(harness.frame.screen.cell(9, 2).ch == TUI_SCROLL_TRACK, "track below");
+    assert(terminal.frame.screen.cell(9, 0).ch == TUI_SCROLL_THUMB, "thumb at the top");
+    assert(terminal.frame.screen.cell(9, 1).ch == TUI_SCROLL_THUMB, "half the track: half the rows show");
+    assert(terminal.frame.screen.cell(9, 2).ch == TUI_SCROLL_TRACK, "track below");
 }
 
 test "the thumb reaches the bottom at the last page" {
-    let harness = TuiHarness::new(10, 4);
+    let terminal = TuiTestTerminal::new(10, 4);
     let state = TuiScrollState::new();
     state.scroll_to_end();
     state.offset = 100;
-    TuiScrollArea::draw(&harness.frame, harness.frame.area(), 8, &state);
+    TuiScrollArea::draw(&terminal.frame, terminal.frame.area(), 8, &state);
     assert(state.offset == 4, "clamped");
-    assert(harness.frame.screen.cell(9, 1).ch == TUI_SCROLL_TRACK, "track above");
-    assert(harness.frame.screen.cell(9, 3).ch == TUI_SCROLL_THUMB, "thumb at the bottom");
+    assert(terminal.frame.screen.cell(9, 1).ch == TUI_SCROLL_TRACK, "track above");
+    assert(terminal.frame.screen.cell(9, 3).ch == TUI_SCROLL_THUMB, "thumb at the bottom");
 }
 
 test "any widget can draw its own rows in the area" {
-    let harness = TuiHarness::new(8, 3);
+    let terminal = TuiTestTerminal::new(8, 3);
     let state = TuiScrollState::new();
     let names: char*[5] = ["ann", "bob", "cy", "dee", "eve"];
     state.offset = 2;
-    let content = TuiScrollArea::draw(&harness.frame, harness.frame.area(), 5, &state);
+    let content = TuiScrollArea::draw(&terminal.frame, terminal.frame.area(), 5, &state);
     for i in state.offset..state.end() {
-        harness.frame.screen.text(content.x, content.y + i - state.offset, names[i], TuiStyle::plain());
+        terminal.frame.screen.text(content.x, content.y + i - state.offset, names[i], TuiStyle::plain());
     }
-    let top = row_of(&harness, 0);
-    let bottom = row_of(&harness, 2);
+    let top = row_of(&terminal, 0);
+    let bottom = row_of(&terminal, 2);
     assert(top.starts_with("cy"), "third name on top");
     assert(bottom.starts_with("eve"), "last name at the bottom");
 }
